@@ -226,17 +226,21 @@ MB 级 base64 灌进上下文会直接毁掉可用性。三档降级，默认最
 ## 9. 代码结构与测试
 
 ```
-server/mcp/
-    __init__.py
-    protocol.py     # 消息模型、错误码、_meta 解析与校验、resultType/ttlMs 封装
-    dispatch.py     # 方法分发：server/discover、tools/list、tools/call、legacy 垫片
-    tools.py        # 26 个工具的定义（schema + annotations + 到 REST 的映射）+ android_run_flow
-    transport_stdio.py
-    transport_http.py
-    main.py         # 入口：python -m server.mcp --transport stdio|http
+server/
+    tools.py        # ★ 工具注册表的唯一来源（schema + annotations + REST 映射）
+                    #   MCP 与 CLI 共用，见 设计-CLI.md
+    mcp/
+        __init__.py
+        protocol.py     # 消息模型、错误码、_meta 解析与校验、resultType/ttlMs 封装
+        dispatch.py     # 方法分发：server/discover、tools/list、tools/call、legacy 垫片
+        transport_stdio.py
+        transport_http.py
+        main.py         # 入口：python -m server.mcp --transport stdio|http
+    a11y_cli.py     # CLI 驱动（list / help / call / devices / raw）
 tests/
+    test_tools.py          # 注册表自身：唯一性、schema、路径存在于 openapi.yaml、annotations
+    test_cli.py            # 参数解析、退出码、--json
     test_mcp_protocol.py   # 纯逻辑：_meta 校验、版本协商、header 一致性、错误映射
-    test_mcp_tools.py      # 工具 schema 合法性、名称唯一、annotations 完整性
     test_mcp_transport.py  # stdio 帧（含超长行）、HTTP 状态码/通知 202/Origin 拒绝
 ```
 
@@ -264,9 +268,15 @@ tests/
 
 ---
 
-## 11. 未决问题
+## 11. 已定结论（2026-12-09）
 
-1. **legacy 垫片要做到多完整**：`resources` / `prompts` 我们本来就没内容，是否只在 `capabilities` 里声明 `tools`？倾向：先只做 `tools`，`resources` 留到有真实资源（比如用例报告、截图目录）再说。
-2. **`android_run_flow` 的步骤表达**：直接内嵌工具名 + 参数（灵活但模型容易写错）还是引入轻量 DSL（安全但要写解析器）？倾向前者，靠 `inputSchema` 约束。
-3. **鉴权是否复用引擎令牌**：引擎令牌是设备本地生成的，多设备时令牌各不相同；MCP 层是否需要自己的令牌？倾向：MCP 令牌独立（`--token`），与设备令牌解耦，避免一个令牌泄了全线贯通。
-4. **CI 里的合规回归**用哪个版本的 SDK 钉死？SDK 大版本会断（1.x `FastMCP` → 2.x `MCPServer`），需要 `mcp>=2,<3` 并定期复查。
+原先的四个未决问题已拍板，实现按此执行：
+
+| 问题 | 结论 | 理由 |
+|---|---|---|
+| legacy 垫片做到什么程度 | **只做 `tools`**，`resources` / `prompts` 暂不声明也不实现 | 目前没有真实资源可暴露；声明了却调不通比不声明更糟。将来有截图库/报告文件再补，属纯增量 |
+| `android_run_flow` 的步骤表达 | **内嵌工具名 + 参数**，不引入 DSL | 靠 `inputSchema` 约束结构，报错能定位到"第 N 步的某字段"；自创语法会显著提高模型的幻觉率 |
+| MCP 层令牌 | **独立**（`--token`，默认随机生成并打印），不复用手机令牌 | 复用在多设备场景下根本不成立（每台设备令牌不同）；独立后泄露面也更小 |
+| CI 合规回归的 SDK 版本 | **`mcp>=2,<3`**，且该 job 先设 `continue-on-error`，稳定一段时间后转强制 | 官方 SDK 大版本有断裂史（1.x `FastMCP` → 2.x `MCPServer`）；不钉会随机红，钉太死拿不到修复 |
+
+补充：工具清单与 schema **不再手写**，改为由 `server/tools.py` 统一提供，CLI 与 MCP 共用，见 [`设计-CLI.md`](./设计-CLI.md)。

@@ -2,6 +2,21 @@
 
 遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格；版本号遵循语义化。
 
+## [Unreleased]
+
+### 新增
+- `GET /v1/device`：设备身份（`install_id` / 型号 / 系统版本 / 指纹），**不依赖无障碍**，供装机阶段与多机绑定使用
+- 引擎首启生成 32 位十六进制 `install_id`，随反连 `hello` 帧上报；两台模拟器（Android 15 / Android 12）实测互不相同，同设备换端口与重启后不变
+- `docs/设计-CLI.md`：CLI 与 MCP 共用同一份工具注册表
+
+### 修复
+- 启动/停止引擎改为**同一个按钮的两种状态**（原先是两个按钮，引擎没跑时"停止"也能点，状态与操作对不上）
+- root 探测移出启动路径：此前每次启动引擎都会弹超级用户授权框，现改为界面上「检测 root」按钮主动触发
+- `scripts/desensitize.py`、`scripts/changelog_notes.py` 在非 UTF-8 控制台（Windows 默认 GBK）下打印中文会崩溃
+
+### 计划
+- REQ-024：CLI 子命令 `list` / `help` / `call` / `devices` / `raw`，见 [`docs/设计-CLI.md`](docs/设计-CLI.md)
+
 ## [0.3.1] - 2026-12-09
 
 > **功能与 0.3.0 完全相同，可不升级。** 升级的价值在于拿到由 CI 构建、可核验来源的安装包。
@@ -10,26 +25,20 @@
 - **从 0.2.0 及更早版本升级必须先卸载**：0.3.0 起改用独立发布密钥签名，系统会拒绝覆盖安装（`INSTALL_FAILED_UPDATE_INCOMPATIBLE`，已实测）。卸载会清掉令牌与无障碍授权，需重新开启。
 - 0.3.0 → 0.3.1 可直接覆盖升级（证书指纹一致）。
 
-### 变更
-- APK 改为由 GitHub Actions 构建并签名（0.3.0 是本地构建、手工上传），Release 页附带 SHA-256
-- 发布说明改由 `CHANGELOG.md` 提取，不再手工复制，避免两处漂移
-
-### 新增
-- 发版流水线三道校验：标签 ↔ `versionName`、证书指纹、APK 内 `versionName`，任一不过即拒绝发布
-
-### 计划
-- M5 设计已就绪：[多机管理](docs/设计-多机管理.md)、[MCP 接口](docs/设计-MCP.md)，尚未实现
-
-## [Unreleased]
-
 ### 新增
 - 发版流水线（REQ-022）：`v*` 标签触发，自动跑单测门禁 → 签名构建 → 证书指纹校验 → 计算摘要 → 创建/更新 Release
+- 发版流水线三道校验：标签 ↔ `versionName`、证书指纹、APK 内 `versionName`，任一不过即拒绝发布
 - `scripts/changelog_notes.py`：发布说明从 `CHANGELOG.md` 提取，杜绝两处漂移
 - `scripts/push-secrets.py`：签名密钥写入 GitHub Secrets 的可重复工具（幂等、带重试与回读校验）
 - `docs/发布流程.md`：三道闸、密钥备份要求、手动预演与故障处置
 
 ### 变更
+- APK 改为由 GitHub Actions 构建并签名（0.3.0 是本地构建、手工上传），Release 页附带 SHA-256
+- 发布说明改由 `CHANGELOG.md` 提取，不再手工复制，避免两处漂移
 - 签名密钥同时存放于本地与 GitHub Secrets，换取可重复、可审计的构建
+
+### 计划
+- M5 设计已就绪：[多机管理](docs/设计-多机管理.md)、[MCP 接口](docs/设计-MCP.md)，尚未实现
 
 ## [0.3.0] - 2026-11-20
 
