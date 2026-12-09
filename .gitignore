@@ -57,3 +57,6 @@ engine/keystore.properties
 **/keystore/*.jks
 *.jks
 *.keystore
+
+# 运行时设备别名（含 install_id，不入库）
+state/

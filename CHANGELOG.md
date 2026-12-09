@@ -5,6 +5,12 @@
 ## [Unreleased]
 
 ### 新增
+- 多机支持：hub 由单连接改为设备注册表，新增 `GET /v1/devices`、`device` 寻址（install_id / 地址 / 型号）
+- 同设备界面类命令在 hub 侧串行（`click` / `input` / `swipe` / `gesture` …），跨设备并行；只读命令不排队
+- 同一 `install_id` 重复接入时顶掉旧连接，避免两路命令打到同一台机器
+- hub 支持多次 `--token`（多台设备令牌各不相同时）
+- `POST /v1/devices/bind`：给设备绑别名（如 `127.0.0.1:5557`），持久化到 `state/devices.json`；反连模式下 hub 看不到 ADB 地址，靠它把「用户眼里的地址」和 `install_id` 对上
+- 设备上下线事件 `device.online` / `device.offline`，事件统一补注 `install_id`
 - `GET /v1/device`：设备身份（`install_id` / 型号 / 系统版本 / 指纹），**不依赖无障碍**，供装机阶段与多机绑定使用
 - 引擎首启生成 32 位十六进制 `install_id`，随反连 `hello` 帧上报；两台模拟器（Android 15 / Android 12）实测互不相同，同设备换端口与重启后不变
 - `server/tools.py`：工具注册表，MCP / CLI / Python 客户端共用的唯一来源（23 个工具）

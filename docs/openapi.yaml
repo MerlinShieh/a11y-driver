@@ -57,6 +57,27 @@ paths:
                       app_version: {type: string}
                       ip: {type: string}
 
+  /v1/devices:
+    get:
+      summary: 在线设备列表
+      description: |
+        无设备时返回空数组（不是 404）。`device` 参数可取值：install_id、传输地址、
+        设备型号；不传且多台在线时返回 400 DEVICE_AMBIGUOUS。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Ok'
+                  - type: object
+                    properties:
+                      devices:
+                        type: array
+                        items:
+                          type: object
+
   /v1/capabilities:
     get:
       summary: 能力清单

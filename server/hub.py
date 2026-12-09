@@ -23,6 +23,7 @@ import argparse
 import base64
 import collections
 import json
+import os
 import queue
 import socket
 import threading
@@ -116,9 +117,12 @@ class Link:
         self.seq = 0
         self.seq_lock = threading.Lock()
         self.device = {}
+        self.key = ""
         self.closed = False
         self.last_pong = time.time()
         self.reader: threading.Thread | None = None
+        #: 同设备串行化：界面类操作互相打断，只能一个做完再做下一个
+        self.write_lock = threading.Lock()
 
     # ---------- 收 ----------
 
@@ -172,7 +176,11 @@ class Link:
         elif kind == "event":
             ev = obj.get("event", {})
             log.debug("收到事件：%s", ev.get("type"))
-            EVENTS.publish(ev, {"model": self.device.get("model", "")})
+            # 事件一律补注设备身份，下游不用自己猜是哪个设备来的
+            EVENTS.publish(ev, {
+                "install_id": self.device.get("install_id", ""),
+                "model": self.device.get("model", ""),
+            })
         else:
             log.debug("未识别的控制消息：%s", kind)
 
@@ -246,26 +254,147 @@ class Link:
             pass
 
 
-_current: Link | None = None
-_current_lock = threading.Lock()
+# ---------------------------------------------------------------- 设备注册表
+#
+# 键的选择（REQ-023）：优先 install_id，老版本引擎没有时退化为连接地址。
+# 地址是「PC 怎么连过来」，install_id 是「它是谁」；后者才能跨重连保持稳定。
+
+#: 会改变界面状态、必须串行的命令
+WRITE_COMMANDS = {
+    "click", "longclick", "input", "swipe", "gesture", "drag", "pinch",
+    "scroll", "global", "app.start",
+}
+
+DEVICES: dict[str, Link] = {}
+REGISTRY_LOCK = threading.Lock()
+
+#: 别名 → install_id。反连模式下 hub 看不到 ADB 地址，靠别名把「用户眼里的
+#: 那台设备」和 install_id 对上（自动绑定见 设计-多机管理.md §3.2）
+ALIASES: dict[str, str] = {}
+STATE_PATH = os.environ.get("A11Y_STATE") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "state", "devices.json")
 
 
-def set_current(link: Link | None) -> None:
-    global _current
-    with _current_lock:
-        _current = link
+def load_state() -> None:
+    try:
+        with open(STATE_PATH, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return
+    with REGISTRY_LOCK:
+        ALIASES.clear()
+        ALIASES.update(data.get("aliases") or {})
+        if ALIASES:
+            log.info("已载入 %d 条设备别名", len(ALIASES))
 
 
-def get_current() -> Link | None:
-    with _current_lock:
-        return _current
+def save_state() -> None:
+    try:
+        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+        with REGISTRY_LOCK:
+            payload = {"aliases": dict(ALIASES)}
+        with open(STATE_PATH, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+    except OSError as exc:
+        log.warning("保存设备别名失败：%s", exc)
 
 
-def device_thread(conn: socket.socket, addr, token: str) -> None:
+def bind_alias(alias: str, device: str) -> dict:
+    """把一个人读的别名（通常是 `127.0.0.1:5557` 这类 ADB 地址）绑到设备上。"""
+    link, error = resolve(device, use_alias=False)
+    if error is not None:
+        return error
+    with REGISTRY_LOCK:
+        ALIASES[alias] = link.key
+    save_state()
+    log.info("别名 %s → %s", alias, link.key)
+    return {"ok": True, "alias": alias, "key": link.key}
+
+
+def _device_key(link: Link) -> str:
+    install_id = (link.device or {}).get("install_id") or ""
+    if install_id:
+        return install_id
+    # 老引擎：只能拿地址兜底，并在日志里说清楚
+    return f"addr:{link.addr[0]}:{link.addr[1]}"
+
+
+def register(link: Link) -> Link | None:
+    """登记设备；同键的旧连接会被顶掉并返回（调用方负责关闭）。"""
+    link.key = _device_key(link)
+    with REGISTRY_LOCK:
+        previous = DEVICES.get(link.key)
+        DEVICES[link.key] = link
+    EVENTS.publish({"type": "device.online", "device": public_view(link)},
+                   {"install_id": link.key})
+    return previous
+
+
+def unregister(link: Link) -> None:
+    with REGISTRY_LOCK:
+        if DEVICES.get(link.key) is link:
+            del DEVICES[link.key]
+    EVENTS.publish({"type": "device.offline", "device": public_view(link)},
+                   {"install_id": link.key})
+
+
+def snapshot() -> list[dict]:
+    # 注意：public_view 自己会加锁，这里必须先把列表取出来再逐个转换，
+    # 否则对同一把非重入锁嵌套加锁会直接死锁（踩过一次）
+    with REGISTRY_LOCK:
+        links = list(DEVICES.values())
+    return [public_view(link) for link in links]
+
+
+def public_view(link: Link) -> dict:
+    device = dict(link.device or {})
+    device["key"] = link.key
+    device["addr"] = f"{link.addr[0]}:{link.addr[1]}"
+    with REGISTRY_LOCK:
+        aliases = [alias for alias, key in ALIASES.items() if key == link.key]
+    if aliases:
+        device["aliases"] = aliases
+    return device
+
+
+def resolve(device: str | None, use_alias: bool = True) -> tuple[Link | None, dict | None]:
+    """按 device 参数选连接；返回 (link, 错误响应)。错误响应为 None 表示成功。
+
+    规则（与 `设计-多机管理.md` §4.2 一致）：
+      * 不传 device：只有一台在线就用它，多台则报歧义而不是随便挑；
+      * 传了就精确匹配，匹配不到不猜。
+    """
+    with REGISTRY_LOCK:
+        links = list(DEVICES.items())
+        if device and use_alias:
+            device = ALIASES.get(device, device)
+
+    if not links:
+        return None, {"ok": False, "error": "DEVICE_OFFLINE"}
+
+    if device:
+        for key, link in links:
+            candidates = {key, (link.device or {}).get("install_id", ""),
+                          (link.device or {}).get("model", ""),
+                          f"{link.addr[0]}:{link.addr[1]}"}
+            if device in candidates:
+                return link, None
+        return None, {"ok": False, "error": "DEVICE_NOT_FOUND", "device": device,
+                      "online": [public_view(link) for _, link in links]}
+
+    if len(links) == 1:
+        return links[0][1], None
+
+    return None, {"ok": False, "error": "DEVICE_AMBIGUOUS",
+                  "hint": "有多台设备在线，请用 device 参数指定（地址或 install_id）",
+                  "online": [public_view(link) for _, link in links]}
+
+
+def device_thread(conn: socket.socket, addr, tokens: set[str]) -> None:
     link = Link(conn, addr)
     try:
         hello = json.loads(link._readline(10.0))
-        if hello.get("token") != token:
+        if hello.get("token") not in tokens:
             log.warning("%s 令牌不匹配，已拒绝", addr)
             link.send({"ok": False, "error": "UNAUTHORIZED"})
             link.close()
@@ -280,7 +409,12 @@ def device_thread(conn: socket.socket, addr, token: str) -> None:
         log.info("设备已连接：%s install_id=%s (%s:%s)",
                  model, install_id or "无", addr[0], addr[1])
 
-        set_current(link)
+        previous = register(link)
+        if previous is not None and previous is not link:
+            # 同一台设备重连：顶掉旧连接，避免两路命令打到同一台机器上
+            log.warning("设备 %s 重复接入，已断开旧连接", link.key)
+            previous.close()
+
         link.start_reader()
         link.start_heartbeat()
         link.reader.join()
@@ -288,12 +422,11 @@ def device_thread(conn: socket.socket, addr, token: str) -> None:
         log.warning("设备连接异常：%s", e)
     finally:
         link.close()
-        if get_current() is link:
-            set_current(None)
+        unregister(link)
         log.info("设备已断开：%s:%s", addr[0], addr[1])
 
 
-def start_device_server(bind: str, port: int, token: str) -> None:
+def start_device_server(bind: str, port: int, tokens: set[str]) -> None:
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((bind, port))
@@ -301,10 +434,10 @@ def start_device_server(bind: str, port: int, token: str) -> None:
     log.info("等待手机反连：%s:%s", bind, port)
     while True:
         conn, addr = srv.accept()
-        threading.Thread(target=device_thread, args=(conn, addr, token), daemon=True).start()
+        threading.Thread(target=device_thread, args=(conn, addr, tokens), daemon=True).start()
 
 
-def make_handler(token: str):
+def make_handler(tokens: set[str]):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -361,7 +494,7 @@ def make_handler(token: str):
         # ---------- 路由 ----------
 
         def _handle(self, method: str) -> None:
-            if self.headers.get("X-Auth-Token") != token:
+            if self.headers.get("X-Auth-Token") not in tokens:
                 self._json(401, {"ok": False, "error": "UNAUTHORIZED"})
                 return
 
@@ -376,6 +509,28 @@ def make_handler(token: str):
                 query = urllib.parse.parse_qs(parsed.query)
                 limit = int((query.get("limit") or ["50"])[0])
                 self._json(200, {"ok": True, "events": EVENTS.recent(limit)})
+                return
+
+            if path == "/v1/devices":
+                self._json(200, {"ok": True, "devices": snapshot()})
+                return
+
+            if path == "/v1/devices/bind":
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    data = json.loads(raw.decode("utf-8") or "{}")
+                except json.JSONDecodeError:
+                    self._json(400, {"ok": False, "error": "BAD_JSON"})
+                    return
+                alias = data.get("alias")
+                target = data.get("device")
+                if not alias or not target:
+                    self._json(400, {"ok": False, "error": "BAD_ARGS",
+                                     "hint": '{"alias":"127.0.0.1:5557","device":"<install_id 或型号>"}'})
+                    return
+                result = bind_alias(alias, target)
+                self._json(200 if result.get("ok") else 400, result)
                 return
 
             cmd = ROUTES.get(path)
@@ -394,14 +549,25 @@ def make_handler(token: str):
                         self._json(400, {"ok": False, "error": "BAD_JSON"})
                         return
 
-            link = get_current()
-            if link is None:
-                self._json(503, {"ok": False, "error": "DEVICE_OFFLINE"})
+            # device 既可以从 query 传，也可以放在 body 里；透传给引擎没有意义
+            query = urllib.parse.parse_qs(parsed.query)
+            device = (query.get("device") or [None])[0]
+            device = payload.pop("device", device)
+
+            link, error = resolve(device)
+            if error is not None:
+                status = 503 if error.get("error") == "DEVICE_OFFLINE" else 400
+                self._json(status, error)
                 return
 
             try:
                 timeout = 60.0 if cmd in ("wait", "waitstable", "scroll", "shell") else 25.0
-                result = link.call(cmd, payload, timeout=timeout)
+                if cmd in WRITE_COMMANDS:
+                    # 同一台设备上的界面操作必须排队，否则两个点击会互相打断
+                    with link.write_lock:
+                        result = link.call(cmd, payload, timeout=timeout)
+                else:
+                    result = link.call(cmd, payload, timeout=timeout)
             except Exception as e:
                 self._json(503, {"ok": False, "error": f"DEVICE_ERROR: {e}"})
                 return
@@ -430,21 +596,24 @@ def make_handler(token: str):
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="A11y Driver 反连 hub")
-    ap.add_argument("--token", required=True, help="手机界面上显示的令牌")
+    # 多台设备的令牌各不相同，所以允许多次传；HTTP 侧也接受其中任意一个
+    ap.add_argument("--token", required=True, action="append", dest="tokens",
+                    help="手机界面上显示的令牌；多台设备令牌不同时重复传多次")
     ap.add_argument("--http-port", type=int, default=7912, help="PC 本地 HTTP 端口")
     ap.add_argument("--device-port", type=int, default=7913, help="等手机连进来的端口")
     ap.add_argument("--bind", default="0.0.0.0", help="device 监听地址")
     add_level_arg(ap)
     args = ap.parse_args()
     setup("mae.hub", args.log_level)
+    load_state()
 
     threading.Thread(
         target=start_device_server,
-        args=(args.bind, args.device_port, args.token),
+        args=(args.bind, args.device_port, set(args.tokens)),
         daemon=True,
     ).start()
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", args.http_port), make_handler(args.token))
+    httpd = ThreadingHTTPServer(("127.0.0.1", args.http_port), make_handler(set(args.tokens)))
     log.info("HTTP 接口已就绪：http://127.0.0.1:%s", args.http_port)
     log.info("事件推送：ws://127.0.0.1:%s/v1/events", args.http_port)
     try:
@@ -456,3 +625,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

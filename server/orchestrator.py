@@ -35,7 +35,7 @@ log = setup("mae.orchestrator")
 ADB = os.environ.get("ADB") or shutil.which("adb") or "adb"
 
 UI_ROUTES = {
-    "/v1/ping", "/v1/device", "/v1/capabilities", "/v1/hierarchy", "/v1/find", "/v1/findall",
+    "/v1/ping", "/v1/device", "/v1/devices", "/v1/capabilities", "/v1/hierarchy", "/v1/find", "/v1/findall",
     "/v1/wait", "/v1/waitstable", "/v1/scroll", "/v1/click", "/v1/longclick",
     "/v1/swipe", "/v1/gesture", "/v1/drag", "/v1/pinch", "/v1/input", "/v1/global", "/v1/app/current", "/v1/app/start",
     "/v1/shell", "/v1/cancel", "/v1/ops", "/v1/screenshot",
@@ -75,10 +75,16 @@ def detect_device() -> str:
     return ""
 
 
-def ui_request(path: str, method: str, body: bytes | None) -> tuple[int, bytes, str]:
-    """把请求转发给手机引擎，返回 (status, body, contentType)。"""
+def ui_request(path: str, method: str, body: bytes | None,
+               query: str = "") -> tuple[int, bytes, str]:
+    """把请求转发给手机引擎，返回 (status, body, contentType)。
+
+    查询串必须一起带过去：多机场景下 `?device=...` 就在里面，丢了它就会
+    静默操作到「默认那一台」上——这类错误最难查。
+    """
+    url = Config.ui_base + path + (f"?{query}" if query else "")
     req = urllib.request.Request(
-        Config.ui_base + path,
+        url,
         data=body,
         headers={"X-Auth-Token": Config.token, "Content-Type": "application/json"},
         method=method,
@@ -183,7 +189,7 @@ def make_handler():
 
             if path in UI_ROUTES:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0)) if method == "POST" else None
-                code, data, ctype = ui_request(path, method, body)
+                code, data, ctype = ui_request(path, method, body, parsed.query)
                 self._send(code, data, ctype)
                 return
 
