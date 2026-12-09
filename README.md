@@ -29,11 +29,13 @@ scripts/    构建、状态检查、脱敏检查、发版工具
 
 | 版本 | 说明 | 下载 |
 |---|---|---|
-| v0.3.0 | 最新稳定版（M1~M4 全部能力） | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.3.1 | 最新稳定版（M1~M4 全部能力，CI 构建签名） | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.3.0 | 功能相同，本地构建签名 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.3.0) |
 
 - 包名 `com.mobileappauto.engine`，minSdk 30（Android 11），targetSdk 34
 - 使用独立密钥签名；SHA-256 见 Release 页面
 - 首次安装需手动开启无障碍，注意 Android 13+ 的「受限设置」
+- **从 0.2.0 或更早升级：必须先卸载再安装**（0.3.0 起改用独立密钥签名，系统不允许覆盖安装）。0.3.x 之间可直接覆盖升级
 
 ## 快速开始
 
