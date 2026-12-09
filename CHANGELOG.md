@@ -9,6 +9,9 @@
 - 引擎首启生成 32 位十六进制 `install_id`，随反连 `hello` 帧上报；两台模拟器（Android 15 / Android 12）实测互不相同，同设备换端口与重启后不变
 - `server/tools.py`：工具注册表，MCP / CLI / Python 客户端共用的唯一来源（23 个工具）
 - `server/a11y_cli.py`：命令行入口 `list` / `help` / `call` / `devices` / `raw`，参数由 schema 推导
+- `server/mcp_stdio.py`：MCP 服务（stdio），支持 `server/discover` / `tools/list` / `tools/call`，并兼容老客户端的 `initialize` 握手
+- `server/rest_call.py`：HTTP 传输唯一出口，MCP 与 CLI 共用，避免两边各写一套
+- `docs/使用-CLI.md`、`docs/使用-MCP.md`：可照着操作的使用文档（此前只有设计文档）
 - `docs/设计-CLI.md`：CLI 与工具层设计，含文档同步的可执行检查
 
 ### 修复

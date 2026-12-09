@@ -59,6 +59,21 @@ curl -H "X-Auth-Token: <令牌>" http://127.0.0.1:7920/v1/ping
 python cases/demo_settings.py <令牌>
 ```
 
+### 用命令行操作设备
+
+```bash
+set A11Y_URL=http://127.0.0.1:7912        # Windows: setx 或 $env:A11Y_URL
+set A11Y_TOKEN=<令牌>
+
+python server/a11y_cli.py list                      # 有哪些能力
+python server/a11y_cli.py help android_click        # 某个能力要什么参数
+python server/a11y_cli.py call android_click --selector-text 设置
+python server/a11y_cli.py call android_screenshot --save shot.png
+python server/a11y_cli.py devices
+```
+
+退出码：`0` 成功 / `1` 执行失败 / `2` 参数错误 / `3` 连不上引擎。完整说明见 [使用：CLI](docs/使用-CLI.md)。
+
 ## 文档
 
 | 文档 | 内容 |
@@ -73,6 +88,8 @@ python cases/demo_settings.py <令牌>
 | [设计：多机管理](docs/设计-多机管理.md) | 设备身份模型、路由与并发、分阶段计划（规划中） |
 | [设计：MCP](docs/设计-MCP.md) | 面向 AI 工具链的协议适配、工具清单、大对象策略（规划中） |
 | [设计：CLI 与工具层](docs/设计-CLI.md) | 命令行入口；与 MCP 共用同一份工具注册表（规划中） |
+| [使用：CLI](docs/使用-CLI.md) | 命令、参数规则、退出码、错误码处置 |
+| [使用：MCP](docs/使用-MCP.md) | 接进 AI 客户端、已实现方法、不装客户端怎么验证 |
 
 ## 排障
 

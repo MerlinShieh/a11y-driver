@@ -25,10 +25,12 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import tools  # noqa: E402
+from rest_call import fetch, request  # noqa: E402  （与 MCP 共用同一套传输）
 
 DEFAULT_URL = "http://127.0.0.1:7912"
 
@@ -138,35 +140,23 @@ def check_required(schema: dict, payload: dict) -> None:
         raise ArgError(f"缺少必填参数：{flags}")
 
 
-# ------------------------------------------------------------------ HTTP
-
-def request(method: str, url: str, token: str, body: dict | None = None,
-            timeout: float = 60.0) -> tuple[int, dict]:
-    data = None
-    headers = {"Accept": "application/json"}
-    if token:
-        headers["X-Auth-Token"] = token
-    if body is not None and method == "POST":
-        data = json.dumps(body).encode()
-        headers["Content-Type"] = "application/json"
-    elif body:
-        query = urllib.parse.urlencode(
-            {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in body.items()}
-        )
-        url = url + ("&" if "?" in url else "?") + query
-
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.status, json.loads(resp.read().decode() or "{}")
-
-
-def call_tool(tool: tools.Tool, payload: dict, base: str, token: str) -> tuple[int, dict]:
-    if tool.method == "GET" and "url" not in payload:
-        return request("GET", base + tool.path, token, payload or None)
-    return request(tool.method, base + tool.path, token, payload)
-
-
 # ------------------------------------------------------------------ 输出
+
+def save_binary(raw: bytes, content_type: str, path: str | None) -> str:
+    """把二进制响应落盘；不给路径就放临时文件。返回落盘路径。"""
+    if not path:
+        suffix = ".png" if "png" in content_type else ".bin"
+        path = os.path.join(
+            os.environ.get("TEMP") or os.environ.get("TMPDIR") or ".",
+            f"a11y-{datetime.now().strftime('%Y%m%d-%H%M%S')}{suffix}",
+        )
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(path, "wb") as handle:
+        handle.write(raw)
+    return path
+
 
 def render(result: dict, as_json: bool) -> None:
     if as_json:
@@ -227,7 +217,8 @@ def cmd_help(name: str, as_json: bool) -> int:
     return EXIT_OK
 
 
-def cmd_call(rest: list[str], base: str, token: str, as_json: bool) -> int:
+def cmd_call(rest: list[str], base: str, token: str, as_json: bool,
+             save: str | None = None) -> int:
     if not rest:
         print("用法：call <工具名> [--参数 值 ...]", file=sys.stderr)
         return EXIT_BAD_ARGS
@@ -245,7 +236,7 @@ def cmd_call(rest: list[str], base: str, token: str, as_json: bool) -> int:
         return EXIT_BAD_ARGS
 
     try:
-        _, result = call_tool(tool, payload, base, token)
+        _, content_type, raw = fetch(tool.method, base + tool.path, token, payload or None)
     except urllib.error.HTTPError as exc:
         print(f"HTTP {exc.code}：{base}{tool.path}", file=sys.stderr)
         return EXIT_OFFLINE
@@ -253,6 +244,14 @@ def cmd_call(rest: list[str], base: str, token: str, as_json: bool) -> int:
         print(f"连不上引擎（{base}）：{exc}", file=sys.stderr)
         return EXIT_OFFLINE
 
+    # 截图这类端点直接回 PNG 字节，不是 JSON：落盘并在终端给路径
+    if "json" not in content_type.lower():
+        path = save_binary(raw, content_type, save)
+        print(f"二进制响应已保存：{path}")
+        print(f"  类型 {content_type or '未知'}，{len(raw)} 字节")
+        return EXIT_OK
+
+    result = json.loads(raw.decode() or "{}")
     render(result, as_json)
     return EXIT_OK if result.get("ok", True) else EXIT_FAILED
 
@@ -281,7 +280,8 @@ def cmd_devices(base: str, token: str, as_json: bool) -> int:
     return EXIT_OK
 
 
-def cmd_raw(rest: list[str], base: str, token: str, as_json: bool) -> int:
+def cmd_raw(rest: list[str], base: str, token: str, as_json: bool,
+            save: str | None = None) -> int:
     if not rest:
         print("用法：raw <METHOD> <PATH> [--字段 值 ...]", file=sys.stderr)
         return EXIT_BAD_ARGS
@@ -307,15 +307,49 @@ def cmd_raw(rest: list[str], base: str, token: str, as_json: bool) -> int:
         return EXIT_BAD_ARGS
 
     try:
-        _, result = request(method, base + path, token, body or None)
+        _, content_type, raw = fetch(method, base + path, token, body or None)
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         print(f"请求失败：{exc}", file=sys.stderr)
         return EXIT_OFFLINE
+
+    if "json" not in content_type.lower():
+        saved = save_binary(raw, content_type, save)
+        print(f"二进制响应已保存：{saved}（{len(raw)} 字节，{content_type or '未知'}）")
+        return EXIT_OK
+    result = json.loads(raw.decode() or "{}")
     render(result if isinstance(result, dict) else {"ok": True, "data": result}, as_json)
     return EXIT_OK
 
 
 # ------------------------------------------------------------------ 入口
+
+def _extract_globals(argv: list[str]) -> tuple[list[str], bool, str | None]:
+    """把可以写在任意位置的全局开关摘出来。
+
+    `call` / `raw` 用 REMAINDER 收工具参数，写在工具参数之后的 `--json` /
+    `--save` 会被当成工具参数，所以必须先摘掉。
+    """
+    keep: list[str] = []
+    loose_json = False
+    save: str | None = None
+    index = 0
+    while index < len(argv):
+        item = argv[index]
+        index += 1
+        if item == "--json":
+            loose_json = True
+            continue
+        if item == "--save":
+            if index < len(argv):
+                save = argv[index]
+                index += 1
+            continue
+        if item.startswith("--save="):
+            save = item.split("=", 1)[1]
+            continue
+        keep.append(item)
+    return keep, loose_json, save
+
 
 def main(argv: list[str] | None = None) -> int:
     try:
@@ -324,12 +358,8 @@ def main(argv: list[str] | None = None) -> int:
     except Exception:
         pass
 
-    # `--json` 允许写在任意位置：call/raw 用 REMAINDER 收参数，写在工具参数
-    # 后面的 --json 会被当成工具参数，这里先摘出来
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    loose_json = "--json" in raw_argv
-    if loose_json:
-        raw_argv = [item for item in raw_argv if item != "--json"]
+    raw_argv, loose_json, loose_save = _extract_globals(
+        list(sys.argv[1:] if argv is None else argv))
 
     parser = argparse.ArgumentParser(
         prog="a11y_cli", description="A11y Driver 命令行（与 MCP 共用工具注册表）")
@@ -338,6 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token", default=os.environ.get("A11Y_TOKEN", ""),
                         help="访问令牌，建议用环境变量 A11Y_TOKEN")
     parser.add_argument("--json", action="store_true", help="输出原始 JSON")
+    parser.add_argument("--save", default=None,
+                        help="二进制响应（截图）的保存路径；省略则存临时文件")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     sub.add_parser("list", help="列出全部工具")
@@ -351,17 +383,18 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(raw_argv)
     as_json = args.json or loose_json
+    save = args.save or loose_save
 
     if args.cmd == "list":
         return cmd_list(as_json)
     if args.cmd == "help":
         return cmd_help(args.tool, as_json)
     if args.cmd == "call":
-        return cmd_call(args.rest, args.url, args.token, as_json)
+        return cmd_call(args.rest, args.url, args.token, as_json, save)
     if args.cmd == "devices":
         return cmd_devices(args.url, args.token, as_json)
     if args.cmd == "raw":
-        return cmd_raw(args.rest, args.url, args.token, as_json)
+        return cmd_raw(args.rest, args.url, args.token, as_json, save)
 
     parser.print_help()
     return EXIT_BAD_ARGS

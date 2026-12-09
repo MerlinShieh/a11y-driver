@@ -228,21 +228,21 @@ MB 级 base64 灌进上下文会直接毁掉可用性。三档降级，默认最
 ```
 server/
     tools.py        # ★ 工具注册表的唯一来源（schema + annotations + REST 映射）
-                    #   MCP 与 CLI 共用，见 设计-CLI.md
-    mcp/
-        __init__.py
-        protocol.py     # 消息模型、错误码、_meta 解析与校验、resultType/ttlMs 封装
-        dispatch.py     # 方法分发：server/discover、tools/list、tools/call、legacy 垫片
-        transport_stdio.py
-        transport_http.py
-        main.py         # 入口：python -m server.mcp --transport stdio|http
+                    #   MCP / CLI / 客户端共用，见 设计-CLI.md
+    rest_call.py    # HTTP 传输唯一出口（fetch / request / call_tool），MCP 与 CLI 共用
+    mcp_protocol.py # 消息信封、错误码、_meta 校验、discover 结果
+    mcp_dispatch.py # 方法分发 + 工具层桥接 + 二进制落盘策略
+    mcp_stdio.py    # stdio 传输与入口（python server/mcp_stdio.py）
     a11y_cli.py     # CLI 驱动（list / help / call / devices / raw）
 tests/
-    test_tools.py          # 注册表自身：唯一性、schema、路径存在于 openapi.yaml、annotations
-    test_cli.py            # 参数解析、退出码、--json
-    test_mcp_protocol.py   # 纯逻辑：_meta 校验、版本协商、header 一致性、错误映射
-    test_mcp_transport.py  # stdio 帧（含超长行）、HTTP 状态码/通知 202/Origin 拒绝
+    test_tools.py   # 注册表自身：唯一性、schema、路径存在于 openapi.yaml、annotations
+    test_cli.py     # 参数解析、退出码、--json
+    test_mcp.py     # 协议：_meta 校验、版本协商、resultType、错误映射、stdio 分帧
 ```
+
+> 采用**平铺**而非 `server/mcp/` 子包：与既有的 `hub.py` / `orchestrator.py` 保持同构，
+> 避免子包内的相对导入把 `sys.path` 搞复杂（现有脚本都是"直接运行"的形态）。
+> HTTP 传输待实现时另开 `mcp_http.py`。
 
 **测试策略**：运行时零依赖，**CI 里另起一个 job 用官方 `mcp` SDK 当客户端做合规回归**（`pip install mcp` 只存在于 CI 的 dev extra，不进发布物）。这是「手写协议」路线唯一的兜底手段——否则规范一改，我们自己测不出偏差。
 
