@@ -1,0 +1,202 @@
+name: Release
+
+# 发版流程（REQ-022）：
+#   1. 改 engine/app/build.gradle.kts 的 versionName/versionCode
+#   2. 在 CHANGELOG.md 增加对应版本段落（发布说明的唯一事实来源）
+#   3. git tag vX.Y.Z && git push origin vX.Y.Z  —— 之后全部自动化
+# 手动重跑：Actions → Release → Run workflow，选择 tag 作为 ref；
+# 勾选 dry_run 则只构建与校验，不创建 Release。
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '只构建与校验，不创建 Release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 构建签名并发布
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 标签与 versionName 不一致是最常见的发版事故：装出来的包版本号和
+      # Release 标题对不上。这里直接拦死。
+      - name: 校验标签与版本号
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF#refs/tags/v}" = "$GITHUB_REF" ]; then
+            echo "::error::只能由 v* 标签触发，当前 ref=$GITHUB_REF"
+            exit 1
+          fi
+          TAG_VER="${GITHUB_REF#refs/tags/v}"
+          GRADLE_VER=$(grep -oE 'versionName = "[^"]+"' engine/app/build.gradle.kts \
+            | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
+          echo "标签版本=${TAG_VER}　gradle版本=${GRADLE_VER}"
+          if [ "$TAG_VER" != "$GRADLE_VER" ] && [[ "$TAG_VER" != "$GRADLE_VER"-* ]]; then
+            echo "::error::标签 v${TAG_VER} 与 versionName ${GRADLE_VER} 不一致"
+            exit 1
+          fi
+          echo "VERSION=${TAG_VER}" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 准备 Android SDK
+        run: |
+          set -euo pipefail
+          SDKM="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then SDKM="$(command -v sdkmanager)"; fi
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --install "platforms;android-34" "build-tools;34.0.0" > /dev/null
+          echo "build-tools：$(ls "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools")"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # 密钥缺失时必须硬失败：否则会发布一个未签名的包，
+      # 而签名不同意味着已安装设备无法覆盖升级。
+      - name: 还原签名密钥
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for name in KEYSTORE_BASE64 STORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            eval "value=\${$name}"
+            [ -n "$value" ] || missing="$missing $name"
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::缺少仓库 Secret：$missing"
+            echo "::error::按 docs/发布流程.md 配置后再发版；拒绝发布未签名包"
+            exit 1
+          fi
+          mkdir -p engine/keystore
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > engine/keystore/release.jks
+          cat > engine/keystore.properties <<EOF
+          storeFile=keystore/release.jks
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          EOF
+          echo "keystore 就位：$(stat -c%s engine/keystore/release.jks) 字节"
+
+      - name: 单元测试（发布门禁）
+        working-directory: engine
+        run: ./gradlew testDebugUnitTest --console=plain
+
+      - name: 构建 release APK
+        working-directory: engine
+        run: ./gradlew assembleRelease --console=plain
+
+      # 证书指纹是最后一道闸：万一 Secrets 被换成别的密钥，
+      # 这里能拦住"发了个签名不同的包"。
+      - name: 校验签名与包信息
+        env:
+          EXPECTED_CERT_SHA256: c31a73ff720f46e003c73efd62e1e57b1b90e6839ad11f80f58b6e801f38da8c
+        run: |
+          set -euo pipefail
+          APK=engine/app/build/outputs/apk/release/app-release.apk
+          [ -f "$APK" ] || { echo "::error::未生成 $APK"; exit 1; }
+          BT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools/34.0.0"
+
+          CERTS=$("$BT/apksigner" verify --print-certs "$APK")
+          echo "$CERTS"
+          ACTUAL=$(echo "$CERTS" | grep -i 'certificate SHA-256 digest' | head -1 \
+            | sed -E 's/.*digest: *//' | tr 'A-F' 'a-f')
+          if [ "$ACTUAL" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::签名证书指纹不符：期望 $EXPECTED_CERT_SHA256，实际 $ACTUAL"
+            exit 1
+          fi
+
+          BADGING=$("$BT/aapt" dump badging "$APK")
+          echo "$BADGING" | grep -E "^package:|^sdkVersion:|^targetSdkVersion:|^application-label:"
+          BADGE_VER=$(echo "$BADGING" | head -1 | sed -E "s/.*versionName='([^']+)'.*/\1/")
+          if [ "$BADGE_VER" != "$VERSION" ]; then
+            echo "::error::APK 内 versionName=$BADGE_VER 与发布版本 $VERSION 不一致"
+            exit 1
+          fi
+          echo "签名与版本校验通过"
+
+      - name: 打包产物与摘要
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          APK="dist/a11y-driver-${VERSION}.apk"
+          cp engine/app/build/outputs/apk/release/app-release.apk "$APK"
+          ( cd dist && sha256sum "a11y-driver-${VERSION}.apk" > SHA256SUMS.txt )
+          cat dist/SHA256SUMS.txt
+          echo "大小：$(du -h "$APK" | cut -f1)"
+
+      - name: 生成发布说明
+        run: |
+          set -euo pipefail
+          python scripts/changelog_notes.py --version "$VERSION" > dist/notes.md
+          {
+            echo "## 发布物"
+            echo
+            echo "| 项 | 值 |"
+            echo "|---|---|"
+            echo "| 文件 | \`a11y-driver-${VERSION}.apk\` |"
+            echo "| 大小 | $(du -h "dist/a11y-driver-${VERSION}.apk" | cut -f1) |"
+            echo "| SHA-256 | \`$(cut -d' ' -f1 dist/SHA256SUMS.txt)\` |"
+            echo "| 构建 | GitHub Actions，独立发布密钥签名 |"
+            echo "| 运行环境 | Android 11+（minSdk 30） |"
+            echo
+            cat dist/notes.md
+          } > dist/release-notes.md
+          cat dist/release-notes.md
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: a11y-driver-${{ env.VERSION }}
+          path: |
+            dist/a11y-driver-*.apk
+            dist/SHA256SUMS.txt
+            dist/release-notes.md
+          if-no-files-found: error
+
+      - name: 创建或更新 Release
+        if: ${{ !(github.event_name == 'workflow_dispatch' && github.event.inputs.dry_run == 'true') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          PRERELEASE=""
+          case "$VERSION" in *-*) PRERELEASE="--prerelease" ;; esac
+
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME 已存在，覆盖产物并同步说明"
+            gh release upload "$GITHUB_REF_NAME" \
+              "dist/a11y-driver-${VERSION}.apk" dist/SHA256SUMS.txt --clobber
+            gh release edit "$GITHUB_REF_NAME" --notes-file dist/release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" \
+              "dist/a11y-driver-${VERSION}.apk" dist/SHA256SUMS.txt \
+              --title "A11y Driver ${VERSION}" \
+              --notes-file dist/release-notes.md \
+              --verify-tag $PRERELEASE
+          fi
+          gh release view "$GITHUB_REF_NAME" --json url,assets \
+            --jq '.url, (.assets[] | "\(.name)  \(.size) 字节")'
+
+      # 签名材料不留在工作区（runner 是一次性的，但仍不留痕）
+      - name: 清理签名材料
+        if: always()
+        run: rm -rf engine/keystore.properties engine/keystore/release.jks .gradle

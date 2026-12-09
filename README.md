@@ -21,8 +21,8 @@ engine/     Android 应用（Kotlin，无障碍执行引擎）
 server/     PC 侧：hub（反连汇聚）、orchestrator（统一入口）
 client/     Python 客户端与用例框架
 cases/      用例
-docs/       规范、需求、接口文档、兼容性、踩坑记录
-scripts/    构建、状态检查、脱敏检查
+docs/       规范、需求、接口文档、兼容性、踩坑记录、设计文档
+scripts/    构建、状态检查、脱敏检查、发版工具
 ```
 
 ## 下载
@@ -67,6 +67,9 @@ python cases/demo_settings.py <令牌>
 | [OpenAPI](docs/openapi.yaml) | 机器可读接口契约 |
 | [兼容性矩阵](docs/兼容性矩阵.md) | Android 版本 / ROM / 权限差异 |
 | [踩坑记录](docs/踩坑记录-无障碍与引擎启动.md) | 无障碍授权与引擎启动的 5 个坑 |
+| [发布流程](docs/发布流程.md) | 标签触发自动发版、密钥管理、三道校验闸 |
+| [设计：多机管理](docs/设计-多机管理.md) | 设备身份模型、路由与并发、分阶段计划（规划中） |
+| [设计：MCP](docs/设计-MCP.md) | 面向 AI 工具链的协议适配、工具清单、大对象策略（规划中） |
 
 ## 排障
 

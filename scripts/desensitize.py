@@ -28,6 +28,10 @@ EXCLUDE_FILES = {"desensitize.py", "desensitize-check.ps1"}
 # 白名单：命中这些片段的不算敏感
 ALLOW_PATTERNS = [
     r"127\.0\.0\.1", r"0\.0\.0\.0", r"10\.0\.2\.2",
+    # 10.0.2.15 是 Android 模拟器 guest 的**固定** NAT 地址（出厂常量，
+    # 与 10.0.2.2 = 宿主机 同一段），不指向任何具体设备，文档里常用来解释
+    # "多台模拟器 IP 相同" 这个坑
+    r"10\.0\.2\.15",
     r"192\.168\.x\.x", r"<token>", r"<令牌>", r"<设备型号>",
     r"example\.com", r"<user>", r"<工作目录>",
 ]

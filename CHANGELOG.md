@@ -4,8 +4,14 @@
 
 ## [Unreleased]
 
-### 计划
-- M5：多机管理与 MCP 接口
+### 新增
+- 发版流水线（REQ-022）：`v*` 标签触发，自动跑单测门禁 → 签名构建 → 证书指纹校验 → 计算摘要 → 创建/更新 Release
+- `scripts/changelog_notes.py`：发布说明从 `CHANGELOG.md` 提取，杜绝两处漂移
+- `scripts/push-secrets.py`：签名密钥写入 GitHub Secrets 的可重复工具（幂等、带重试与回读校验）
+- `docs/发布流程.md`：三道闸、密钥备份要求、手动预演与故障处置
+
+### 变更
+- 签名密钥同时存放于本地与 GitHub Secrets，换取可重复、可审计的构建
 
 ## [0.3.0] - 2026-11-20
 
