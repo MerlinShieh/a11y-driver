@@ -24,6 +24,7 @@ class MainActivity : Activity() {
     private lateinit var reverseInput: EditText
     private lateinit var modeHint: TextView
     private lateinit var a11yButton: Button
+    private lateinit var engineButton: Button
     private lateinit var shellStatus: TextView
     private lateinit var shellInput: EditText
     private lateinit var shellOutput: TextView
@@ -80,17 +81,10 @@ class MainActivity : Activity() {
         a11yButton = button("① 开启无障碍服务") { openA11ySettings() }
         root.addView(a11yButton)
 
-        root.addView(button("② 启动执行引擎") {
-            EngineService.setToken(this, tokenInput.text.toString())
-            pollCount = 0
-            EngineService.start(this)
-            pollHandler.postDelayed(pollTask, 500)
-        })
-
-        root.addView(button("停止执行引擎") {
-            EngineService.stop(this)
-            pollHandler.postDelayed({ refresh() }, 500)
-        })
+        // 启停是同一个动作的两个状态，就该是同一个按钮：
+        // 两个按钮并排会出现「引擎没跑也能点停止」这种无意义操作
+        engineButton = button("② 启动执行引擎") { toggleEngine() }
+        root.addView(engineButton)
 
         // ---------- 令牌 ----------
         root.addView(TextView(this).apply {
@@ -172,6 +166,10 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(shellRow)
 
+        // root 探测会弹超级用户授权框，所以必须是用户主动点的一条命令，
+        // 不能跟「启动引擎」绑在一起
+        root.addView(button("检测 root（会弹授权框）") { probeRoot() })
+
         shellOutput = TextView(this).apply {
             textSize = 12f
             setPadding(0, 8, 0, 0)
@@ -218,6 +216,24 @@ class MainActivity : Activity() {
         }, 400)
     }
 
+    /**
+     * 启停按钮的唯一入口：按当前运行状态决定这次是启动还是停止。
+     *
+     * 之前是两个独立按钮，引擎没跑时"停止"也能点（点了没反应），
+     * 状态和操作对不上，属于界面逻辑错误。
+     */
+    private fun toggleEngine() {
+        if (EngineService.running) {
+            EngineService.stop(this)
+            pollHandler.postDelayed({ refresh() }, 500)
+        } else {
+            EngineService.setToken(this, tokenInput.text.toString())
+            pollCount = 0
+            EngineService.start(this)
+            pollHandler.postDelayed(pollTask, 500)
+        }
+    }
+
     private fun runShellCommand() {
         val cmd = shellInput.text.toString().trim()
         if (cmd.isEmpty()) {
@@ -251,6 +267,21 @@ class MainActivity : Activity() {
                 }
             }.start()
         }
+    }
+
+    /** 用户主动检测 root：会弹超级用户授权框，所以放在按钮里而不是启动流程里 */
+    private fun probeRoot() {
+        shellStatus.text = "正在检测 root…（如弹出授权框请选择）"
+        Thread {
+            val kind = com.mobileappauto.engine.shell.ShellManager.probeRoot(applicationContext)
+            runOnUiThread {
+                shellStatus.text = if (kind == "root") {
+                    "已获得 root，shell 通道：root"
+                } else {
+                    "未获得 root（被拒绝、无 su 或已超时）；可改用 PC 侧 ADB 通道"
+                }
+            }
+        }.start()
     }
 
     /** 能直达服务详情页就直达，直达不了再退回无障碍总列表 */
@@ -307,6 +338,9 @@ class MainActivity : Activity() {
             A11yState.State.NOT_LISTED -> "① 去开启无障碍服务"
             else -> "① 去重新打开无障碍开关"
         }
+
+        engineButton.text =
+            if (EngineService.running) "② 停止执行引擎" else "② 启动执行引擎"
 
         val ip = localIpv4()
         address.text = if (mode == EngineService.MODE_REVERSE) {

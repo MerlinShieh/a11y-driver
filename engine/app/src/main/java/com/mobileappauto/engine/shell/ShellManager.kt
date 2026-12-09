@@ -15,18 +15,32 @@ object ShellManager {
     @Volatile
     private var current: ShellProvider? = null
 
-    /** 可能在主线程调用，内部做超时保护；建议在后台线程初始化 */
+    /**
+     * 启动路径上的探测：**只探 Shizuku**。
+     *
+     * root 探测要跑 `su -c id`，在装了超级用户管理器的设备上会弹授权框。
+     * 之前把它放在这里，结果每次点「启动执行引擎」都先弹一个 root 授权框，
+     * 与用户想做的操作毫无关系。root 改成显式调用 [probeRoot]。
+     */
     fun init(context: Context) {
         val previous = current
-        val detected = when {
-            ShizukuShell.isAvailable(context) -> ShizukuShell
-            RootShell.isAvailable(context) -> RootShell
-            else -> null
-        }
+        val detected = if (ShizukuShell.isAvailable(context)) ShizukuShell else null
         current = detected
         if (previous?.kind != detected?.kind) {
             Logx.i(MODULE, "shell provider = ${detected?.kind ?: "none"}")
         }
+    }
+
+    /**
+     * 显式探测 root：**会弹出超级用户授权框**，只能由用户主动触发。
+     * 返回探测后的 provider 类型。
+     */
+    fun probeRoot(context: Context): String {
+        if (current == null && RootShell.isAvailable(context)) {
+            current = RootShell
+            Logx.i(MODULE, "shell provider = root（用户主动检测）")
+        }
+        return kind()
     }
 
     fun provider(): ShellProvider? = current
@@ -47,6 +61,11 @@ object ShellManager {
         .put("via", "on-device")
         .put(
             "hint",
-            if (available()) "" else "未检测到 Shizuku 或 root；可改用 PC 侧 ADB 通道（/v1/shell）"
+            if (available()) {
+                ""
+            } else {
+                "未检测到 Shizuku / root。root 需在界面点『检测 root』主动触发" +
+                    "（会弹授权框）；或改用 PC 侧 ADB 通道"
+            }
         )
 }
