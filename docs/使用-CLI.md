@@ -167,7 +167,49 @@ python server/a11y_cli.py call android_ping
 
 ---
 
-## 7. 与 MCP 的关系
+## 7. 多台设备
+
+hub 同时挂着多台设备时，所有 UI 类命令都可以用 `--device` 指定目标：
+
+```bash
+# 看有哪些设备（含别名）
+python server/a11y_cli.py devices
+
+# 指定设备
+python server/a11y_cli.py call android_click --selector-text 设置 --device 127.0.0.1:5557
+```
+
+`--device` 的取值（精确匹配）：
+
+- **别名**，例如 `127.0.0.1:5557`（反连模式下先用 `/v1/devices/bind` 绑一次，之后一直有效）
+- `install_id`（32 位十六进制，最稳）
+- 设备型号（同型号多台时会命中第一台，不推荐）
+
+不传 `--device` 时：只有一台在线就走它；多台在线会明确报错而不是随便挑：
+
+```
+{"ok": false, "error": "DEVICE_AMBIGUOUS", "online": [两台设备的完整信息]}
+```
+
+第一次用反连模式接两台设备时，通常先绑一次别名：
+
+```bash
+curl -X POST http://127.0.0.1:7912/v1/devices/bind \
+     -H "X-Auth-Token: <令牌>" -H "Content-Type: application/json" \
+     -d '{"alias":"127.0.0.1:5557","device":"<install_id 或型号>"}'
+```
+
+多机并发跑用例用现成入口：
+
+```bash
+python cases/multi_smoke.py <令牌> 127.0.0.1:5555 127.0.0.1:5557
+```
+
+产出 `reports/matrix-<时间>.html`：行=用例、列=设备、格子=通过率与耗时。
+
+---
+
+## 8. 与 MCP 的关系
 
 CLI 与 MCP 用**同一份工具定义**（`server/tools.py`），所以：
 

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 import traceback
 from dataclasses import dataclass, field, asdict
@@ -191,3 +192,151 @@ def render_html(res: CaseResult, shots_dir: str) -> str:
 
 def _esc(s: str) -> str:
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+# ---------------------------------------------------------------- 多机矩阵（REQ-015 / M5.3）
+
+
+@dataclass
+class MatrixResult:
+    """多台设备跑同一批用例的结果。
+
+    cells[case][device] = CaseResult
+    """
+
+    devices: list = field(default_factory=list)
+    cases: list = field(default_factory=list)
+    cells: dict = field(default_factory=dict)
+    elapsed_ms: int = 0
+
+    def passed(self) -> int:
+        return sum(1 for case in self.cells.values() for r in case.values() if r.status == "pass")
+
+    def failed(self) -> int:
+        return sum(1 for case in self.cells.values() for r in case.values() if r.status != "pass")
+
+    def status_of(self, case: str, device: str) -> str:
+        result = self.cells.get(case, {}).get(device)
+        return result.status if result else "missing"
+
+
+def _safe_name(text: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in text)[:60]
+
+
+def run_matrix(cases, targets, shots_root: str = "reports/shots",
+               progress=print) -> MatrixResult:
+    """跨设备并行、设备内串行地跑一批用例。
+
+    cases  : [(用例名, fn(case))]，fn 内部用 case.step(...) 组织步骤
+    targets: {设备标签: EngineClient}，标签就是报告里显示的名字（建议用别名）
+
+    为什么设备内串行：同一台设备上的界面操作本来就互相打断（hub 侧也加了锁），
+    并行只会让失败原因变得难以判断。
+    """
+    started = time.time()
+    matrix = MatrixResult(devices=list(targets), cases=[name for name, _ in cases])
+    lock = threading.Lock()
+
+    def run_device(device: str, client) -> None:
+        for name, fn in cases:
+            case = Case(client, name, shots_dir=os.path.join(shots_root, _safe_name(device)))
+            try:
+                fn(case)
+            except Exception as exc:      # 用例函数自身抛异常也要留下记录
+                case.result.status = "fail"
+                case.result.steps.append(Step(
+                    name="用例执行", status="fail",
+                    error=f"{type(exc).__name__}: {exc}"))
+            case.result.meta["device"] = device
+            case.result.elapsed_ms = int((time.time() - case._t0) * 1000)
+            with lock:
+                matrix.cells.setdefault(name, {})[device] = case.result
+            progress(f"  {device} · {name} → {case.result.status} "
+                     f"({case.result.elapsed_ms} ms)")
+
+    threads = [
+        threading.Thread(target=run_device, args=(device, client),
+                         name=f"device-{device}", daemon=True)
+        for device, client in targets.items()
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    matrix.elapsed_ms = int((time.time() - started) * 1000)
+    return matrix
+
+
+def render_matrix(matrix: MatrixResult) -> str:
+    head = "".join(f"<th>{_esc(d)}</th>" for d in matrix.devices)
+    rows = []
+    for case_name in matrix.cases:
+        cells = []
+        for device in matrix.devices:
+            result = matrix.cells.get(case_name, {}).get(device)
+            if result is None:
+                cells.append("<td class='missing'>—</td>")
+                continue
+            ok = result.status == "pass"
+            detail = ""
+            if not ok:
+                failed = [s for s in result.steps if s.status == "fail"]
+                detail = " / ".join(_esc(s.error.splitlines()[0]) for s in failed[:2])
+            cells.append(
+                f"<td class='{'ok' if ok else 'bad'}'>"
+                f"{'✅' if ok else '❌'} {result.passed}/{len(result.steps)} 步"
+                f"<br><span class='ms'>{result.elapsed_ms} ms</span>"
+                f"{f'<br><span class=err>{detail}</span>' if detail else ''}</td>")
+        rows.append(f"<tr><th class='case'>{_esc(case_name)}</th>{''.join(cells)}</tr>")
+
+    total = matrix.passed() + matrix.failed()
+    return f"""<!doctype html><html lang="zh"><head><meta charset="utf-8">
+<title>设备矩阵</title>
+<style>
+ body{{font-family:-apple-system,"Segoe UI",Roboto,sans-serif;margin:32px;color:#222}}
+ h1{{font-size:20px;margin:0 0 4px}}
+ .summary{{font-weight:600;margin-bottom:16px}}
+ table{{border-collapse:collapse;font-size:13px}}
+ th,td{{border:1px solid #e5e5e5;padding:8px 12px;vertical-align:top;text-align:left}}
+ th{{background:#fafafa}}
+ th.case{{white-space:nowrap}}
+ td.ok{{background:#f2fbf4}}
+ td.bad{{background:#fdf0f0}}
+ td.missing{{color:#999;text-align:center}}
+ .ms{{color:#666;font-size:12px}}
+ .err{{color:#c62828;font-size:12px}}
+</style></head><body>
+<h1>设备矩阵</h1>
+<div class="summary">{len(matrix.cases)} 个用例 × {len(matrix.devices)} 台设备 ·
+ {matrix.passed()} 通过 / {matrix.failed()} 失败 · 总耗时 {matrix.elapsed_ms} ms</div>
+<table><thead><tr><th>用例</th>{head}</tr></thead>
+<tbody>{''.join(rows)}</tbody></table>
+</body></html>"""
+
+
+def save_matrix(matrix: MatrixResult, out_dir: str = "reports") -> tuple[str, str]:
+    """落盘 JSON + HTML，返回两个路径。"""
+    os.makedirs(out_dir, exist_ok=True)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    base = os.path.join(out_dir, f"matrix-{stamp}")
+
+    payload = {
+        "devices": matrix.devices,
+        "cases": matrix.cases,
+        "elapsed_ms": matrix.elapsed_ms,
+        "summary": {"passed": matrix.passed(), "failed": matrix.failed()},
+        "cells": {
+            case: {device: {"status": result.status,
+                            "elapsed_ms": result.elapsed_ms,
+                            "steps": [asdict(s) for s in result.steps]}
+                   for device, result in by_device.items()}
+            for case, by_device in matrix.cells.items()
+        },
+    }
+    with open(base + ".json", "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, ensure_ascii=False, indent=2)
+    with open(base + ".html", "w", encoding="utf-8") as handle:
+        handle.write(render_matrix(matrix))
+    print(f"\n设备矩阵报告: {base}.html  ({base}.json)")
+    return base + ".html", base + ".json"

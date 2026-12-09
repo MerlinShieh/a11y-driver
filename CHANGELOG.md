@@ -10,6 +10,8 @@
 - 同一 `install_id` 重复接入时顶掉旧连接，避免两路命令打到同一台机器
 - hub 支持多次 `--token`（多台设备令牌各不相同时）
 - `POST /v1/devices/bind`：给设备绑别名（如 `127.0.0.1:5557`），持久化到 `state/devices.json`；反连模式下 hub 看不到 ADB 地址，靠它把「用户眼里的地址」和 `install_id` 对上
+- 多机用例矩阵：`client/runner.py` 新增 `run_matrix` / `save_matrix`（跨设备并行、设备内串行），`EngineClient` 支持 `device` 与 `for_device()`；`cases/multi_smoke.py` 可直接跑
+- 矩阵报告：行=用例、列=设备、格子=通过率与耗时，JSON 里逐格标注 `device`
 - 设备上下线事件 `device.online` / `device.offline`，事件统一补注 `install_id`
 - `GET /v1/device`：设备身份（`install_id` / 型号 / 系统版本 / 指纹），**不依赖无障碍**，供装机阶段与多机绑定使用
 - 引擎首启生成 32 位十六进制 `install_id`，随反连 `hello` 帧上报；两台模拟器（Android 15 / Android 12）实测互不相同，同设备换端口与重启后不变

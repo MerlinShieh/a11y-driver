@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 
@@ -13,20 +14,36 @@ class EngineError(RuntimeError):
 
 
 class EngineClient:
-    def __init__(self, host: str, port: int = 7912, token: str = "", timeout: float = 15.0):
+    def __init__(self, host: str, port: int = 7912, token: str = "", timeout: float = 15.0,
+                 device: str | None = None):
         self.base = f"http://{host}:{port}"
         self.token = token
         self.timeout = timeout
+        #: 多机寻址：别名（如 127.0.0.1:5557）或 install_id；None 表示"唯一在线那台"
+        self.device = device
+
+    def for_device(self, device: str | None) -> "EngineClient":
+        """同一台 hub 上换一个设备，避免每台都重新拼一遍 host/token。"""
+        return EngineClient(self.base.split("//")[1].rsplit(":", 1)[0],
+                            int(self.base.rsplit(":", 1)[1]), self.token, self.timeout, device)
 
     # ---------- 底层 ----------
 
     def _request(self, path: str, method: str = "GET", payload: dict | None = None,
                  timeout: float | None = None) -> bytes:
+        body = dict(payload) if payload else {}
+        if self.device:
+            body["device"] = self.device
+
         data = None
         headers = {"X-Auth-Token": self.token}
-        if payload is not None:
-            data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            headers["Content-Type"] = "application/json"
+        if body:
+            if method == "GET":
+                # 引擎对 GET 只读 query，body 会被忽略，所以这里必须走 query
+                path = path + ("&" if "?" in path else "?") + urllib.parse.urlencode(body)
+            else:
+                data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+                headers["Content-Type"] = "application/json"
 
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
