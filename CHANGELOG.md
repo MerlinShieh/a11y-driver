@@ -2,6 +2,20 @@
 
 遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格；版本号遵循语义化。
 
+## [0.3.1] - 2026-12-09
+
+> **功能与 0.3.0 完全相同，可不升级。** 升级的价值在于拿到由 CI 构建、可核验来源的安装包。
+
+### 变更
+- APK 改为由 GitHub Actions 构建并签名（0.3.0 是本地构建、手工上传），Release 页附带 SHA-256
+- 发布说明改由 `CHANGELOG.md` 提取，不再手工复制，避免两处漂移
+
+### 新增
+- 发版流水线三道校验：标签 ↔ `versionName`、证书指纹、APK 内 `versionName`，任一不过即拒绝发布
+
+### 计划
+- M5 设计已就绪：[多机管理](docs/设计-多机管理.md)、[MCP 接口](docs/设计-MCP.md)，尚未实现
+
 ## [Unreleased]
 
 ### 新增
