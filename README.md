@@ -8,20 +8,23 @@
 
 ## 能力
 
-- 节点树查询、语义点击、滑动、文本输入、截图
+- 节点树查询、语义点击、滑动、文本输入、截图（整屏 / 单控件）
 - 批量查询 `findall`、等待（出现/消失/界面静止）、滚动查找
+- 多指手势、拖拽、缩放；事件推送（窗口 / 通知 / Toast）
 - 双通道：手机反连 PC（NAT 友好）或 PC 直连手机
-- PC 侧编排器统一入口：UI 命令走无障碍，`shell` / `logcat` 走 ADB
-- 用例框架：步骤计时、断言、失败截图、HTML/JSON 报告
+- **多机**：一个 hub 挂多台设备，按地址 / `install_id` 寻址，同设备串行、跨设备并行，出设备矩阵报告
+- **三种用法同一套工具定义**：Python 客户端、命令行 `a11y_cli`、MCP（stdio + Streamable HTTP）
+- 日志体系：分级、落文件、可导出；崩溃兜底；引擎被杀后自动恢复
 
 ## 目录
 
 ```
 engine/     Android 应用（Kotlin，无障碍执行引擎）
-server/     PC 侧：hub（反连汇聚）、orchestrator（统一入口）
+server/     PC 侧：hub（反连汇聚）、orchestrator（统一入口）、
+            tools.py（工具注册表）、a11y_cli.py（命令行）、mcp_*.py（MCP）
 client/     Python 客户端与用例框架
-cases/      用例
-docs/       规范、需求、接口文档、兼容性、踩坑记录、设计文档
+cases/      用例（含多机冒烟 multi_smoke.py）
+docs/       规范、需求、接口、兼容性、设计、使用、审计
 scripts/    构建、状态检查、脱敏检查、发版工具
 ```
 
@@ -29,13 +32,14 @@ scripts/    构建、状态检查、脱敏检查、发版工具
 
 | 版本 | 说明 | 下载 |
 |---|---|---|
-| v0.3.1 | 最新稳定版（M1~M4 全部能力，CI 构建签名） | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
-| v0.3.0 | 功能相同，本地构建签名 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.3.0) |
+| v0.4.0 | **最新**：多机、CLI、MCP、日志体系、崩溃兜底 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.3.1 | 单机稳定版（M1~M4） | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.3.1) |
 
 - 包名 `com.mobileappauto.engine`，minSdk 30（Android 11），targetSdk 34
 - 使用独立密钥签名；SHA-256 见 Release 页面
 - 首次安装需手动开启无障碍，注意 Android 13+ 的「受限设置」
-- **从 0.2.0 或更早升级：必须先卸载再安装**（0.3.0 起改用独立密钥签名，系统不允许覆盖安装）。0.3.x 之间可直接覆盖升级
+- **升级**：0.3.x → 0.4.0 可直接覆盖；**0.2.0 及更早必须先卸载**（签名密钥变更）
+- **验证范围**：目前仅在 Android 模拟器（Android 15 / Android 12）验证，**尚未在真机验证**，详见 [兼容性矩阵](docs/兼容性矩阵.md)
 
 ## 快速开始
 
@@ -73,6 +77,23 @@ python server/a11y_cli.py devices
 ```
 
 退出码：`0` 成功 / `1` 执行失败 / `2` 参数错误 / `3` 连不上引擎。完整说明见 [使用：CLI](docs/使用-CLI.md)。
+
+### 接进 AI 客户端（MCP）
+
+```bash
+python server/mcp_stdio.py --token <令牌>                       # 本地客户端（stdio）
+python server/mcp_http.py --token <MCP令牌> --device-token <令牌>   # 多客户端 / 远程
+```
+
+工具清单与上面 CLI 完全同源。配置方式见 [使用：MCP](docs/使用-MCP.md)。
+
+### 多台设备
+
+```bash
+python cases/multi_smoke.py <令牌> 127.0.0.1:5555 127.0.0.1:5557   # 出设备矩阵报告
+```
+
+详见 [设计：多机管理](docs/设计-多机管理.md)。
 
 ## 文档
 
