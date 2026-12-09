@@ -80,10 +80,7 @@ class ReverseClient(
                     JSONObject()
                         .put("type", "hello")
                         .put("token", token)
-                        .put("device", JSONObject()
-                            .put("model", android.os.Build.MODEL)
-                            .put("brand", android.os.Build.BRAND)
-                            .put("sdk", android.os.Build.VERSION.SDK_INT))
+                        .put("device", JSONObject(DeviceInfo.current()))
                 )
 
                 onState("已连接 $host:$port", true)

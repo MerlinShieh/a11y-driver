@@ -37,6 +37,7 @@ log = setup("mae.hub")
 
 ROUTES = {
     "/v1/ping": "ping",
+    "/v1/device": "device",
     "/v1/capabilities": "capabilities",
     "/v1/hierarchy": "hierarchy",
     "/v1/find": "find",
@@ -272,7 +273,12 @@ def device_thread(conn: socket.socket, addr, token: str) -> None:
 
         link.device = hello.get("device", {})
         model = link.device.get("model", "unknown")
-        log.info("设备已连接：%s (%s:%s)", model, addr[0], addr[1])
+        install_id = link.device.get("install_id", "")
+        if not install_id:
+            # 老版本引擎（0.3.1 之前）不带 install_id，多机时会无法区分
+            log.warning("设备未上报 install_id（引擎版本过旧？）：%s", model)
+        log.info("设备已连接：%s install_id=%s (%s:%s)",
+                 model, install_id or "无", addr[0], addr[1])
 
         set_current(link)
         link.start_reader()

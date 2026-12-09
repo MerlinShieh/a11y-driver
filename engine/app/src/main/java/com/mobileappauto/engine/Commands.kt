@@ -14,7 +14,7 @@ import org.json.JSONObject
  */
 object Commands {
 
-    private val NO_A11Y_REQUIRED = setOf("ping", "capabilities", "shell", "cancel", "ops")
+    private val NO_A11Y_REQUIRED = setOf("ping", "device", "capabilities", "shell", "cancel", "ops")
 
     fun exec(cmd: String, p: JSONObject): JSONObject {
         if (cmd !in NO_A11Y_REQUIRED && !AutoAccessibilityService.isReady()) {
@@ -34,6 +34,14 @@ object Commands {
                     .put("ui", JSONObject().put("available", AutoAccessibilityService.isReady()))
                     .put("accessibility", AutoAccessibilityService.isReady())
                     .put("shell", com.mobileappauto.engine.shell.ShellManager.capabilities())
+
+                // 身份查询（REQ-023）：不依赖无障碍，PC 侧可用 adb forward 过来
+                // 核对「这个地址背后到底是哪个安装实例」
+                "device" -> {
+                    val out = JSONObject().put("ok", true)
+                    DeviceInfo.current().forEach { (k, v) -> out.put(k, v) }
+                    out
+                }
 
                 "hierarchy" -> {
                     val tree = NodeDump.dump()

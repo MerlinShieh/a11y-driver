@@ -33,6 +33,30 @@ paths:
                       package: {type: string}
                       sdk: {type: integer}
 
+  /v1/device:
+    get:
+      summary: 设备身份（不依赖无障碍）
+      description: |
+        `install_id` 是安装实例的稳定身份；`ip` 与传输地址只作展示，
+        不得参与身份判断（多开模拟器下 IP 相同）。
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Ok'
+                  - type: object
+                    properties:
+                      install_id: {type: string, description: 32 位十六进制}
+                      model: {type: string}
+                      brand: {type: string}
+                      sdk: {type: integer}
+                      fingerprint: {type: string}
+                      app_version: {type: string}
+                      ip: {type: string}
+
   /v1/capabilities:
     get:
       summary: 能力清单

@@ -49,6 +49,7 @@ class ApiServer(port: Int, private val token: String) : NanoHTTPD(port) {
 
         val cmd = when (uri) {
             "/v1/ping" -> "ping"
+            "/v1/device" -> "device"
             "/v1/hierarchy" -> "hierarchy"
             "/v1/find" -> "find"
             "/v1/findall" -> "findall"

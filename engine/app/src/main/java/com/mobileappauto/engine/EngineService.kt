@@ -108,6 +108,13 @@ class EngineService : Service() {
         createChannel()
         startForegroundCompat()
 
+        // 身份先就位：hello 帧与 /v1/device 都依赖它（REQ-023）
+        try {
+            DeviceInfo.init(applicationContext)
+        } catch (t: Throwable) {
+            Logx.w("Engine", "身份初始化失败：${t.message}")
+        }
+
         running = true
         lastError = null
         linkConnected = false
