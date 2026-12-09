@@ -1,0 +1,221 @@
+import json
+import os
+import sys
+import threading
+import unittest
+import urllib.error
+import urllib.request
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
+
+import mcp_http  # noqa: E402
+import mcp_protocol as proto  # noqa: E402
+import mcp_dispatch  # noqa: E402
+
+TOKEN = "test-token"
+
+
+def meta(version=proto.MODERN):
+    return {"_meta": {proto.META_VERSION: version,
+                      "io.modelcontextprotocol/clientCapabilities": {}}}
+
+
+def list_body(request_id=1, version=proto.MODERN):
+    return {"jsonrpc": "2.0", "id": request_id, "method": "tools/list",
+            "params": meta(version)}
+
+
+class ServerCase(unittest.TestCase):
+    """起一个真实 HTTP 服务在随机端口，用 urllib 打过去。"""
+
+    config_token = TOKEN
+    extra_origins = ()
+
+    @classmethod
+    def setUpClass(cls):
+        ctx = mcp_dispatch.Context("http://127.0.0.1:1", "device-token")
+        cls.config = mcp_http.Config("/mcp", cls.config_token,
+                                     cls.extra_origins, ctx)
+        cls.httpd = mcp_http.serve(0, cls.config, "127.0.0.1")
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def post(self, body, headers=None, expect_status=None):
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=data,
+                                     method="POST")
+        req.add_header("Content-Type", "application/json")
+        req.add_header("Authorization", f"Bearer {self.config_token}")
+        req.add_header("MCP-Protocol-Version", body.get("params", {}).get(
+            "_meta", {}).get(proto.META_VERSION, proto.MODERN))
+        req.add_header("Mcp-Method", body.get("method", ""))
+        if body.get("method") in mcp_http.NAME_METHODS:
+            name = body.get("params", {}).get("name")
+            if name:
+                req.add_header("Mcp-Name", name)
+        for key, value in (headers or {}).items():
+            req.add_header(key, value)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                status, payload, ctype = resp.status, resp.read(), resp.headers.get(
+                    "Content-Type", "")
+        except urllib.error.HTTPError as exc:
+            status, payload, ctype = exc.code, exc.read(), exc.headers.get(
+                "Content-Type", "")
+        if expect_status is not None:
+            self.assertEqual(expect_status, status, payload[:200])
+        return status, payload, ctype
+
+
+class ToolsListTest(ServerCase):
+    def test_正常请求返回工具清单(self):
+        status, payload, ctype = self.post(list_body(), expect_status=200)
+        self.assertIn("application/json", ctype)
+        result = json.loads(payload)["result"]
+        self.assertTrue(result["tools"])
+        self.assertEqual("complete", result["resultType"])
+
+
+class HeaderTest(ServerCase):
+    def test_缺少协议版本header返回32020(self):
+        body = list_body()
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=data,
+                                     method="POST")
+        req.add_header("Authorization", f"Bearer {TOKEN}")
+        req.add_header("Mcp-Method", "tools/list")
+        # 故意不发 MCP-Protocol-Version
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当返回 400")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(400, exc.code)
+            error = json.loads(exc.read())["error"]
+            self.assertEqual(proto.HEADER_MISMATCH, error["code"])
+
+    def test_methodheader与body不一致返回32020(self):
+        status, payload, _ = self.post(list_body(), {"Mcp-Method": "tools/call"},
+                                       expect_status=400)
+        self.assertEqual(proto.HEADER_MISMATCH, json.loads(payload)["error"]["code"])
+
+    def test_协议版本header与meta不一致返回32020(self):
+        status, payload, _ = self.post(list_body(), {"MCP-Protocol-Version": proto.LEGACY},
+                                       expect_status=400)
+        self.assertEqual(proto.HEADER_MISMATCH, json.loads(payload)["error"]["code"])
+
+    def test_toolscall缺nameheader返回32020(self):
+        body = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": {**meta(), "name": "android_ping", "arguments": {}}}
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=data,
+                                     method="POST")
+        req.add_header("Authorization", f"Bearer {TOKEN}")
+        req.add_header("MCP-Protocol-Version", proto.MODERN)
+        req.add_header("Mcp-Method", "tools/call")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当返回 400")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(400, exc.code)
+            self.assertEqual(proto.HEADER_MISMATCH, json.loads(exc.read())["error"]["code"])
+
+
+class ProtocolTest(ServerCase):
+    def test_不支持的协议版本返回400与32022(self):
+        # header 与 meta 一致，但版本本身不受支持
+        body = list_body(version="1999-01-01")
+        status, payload, _ = self.post(body, expect_status=400)
+        self.assertEqual(proto.UNSUPPORTED_PROTOCOL_VERSION,
+                         json.loads(payload)["error"]["code"])
+
+    def test_未知方法返回32601(self):
+        body = {"jsonrpc": "2.0", "id": 4, "method": "nope/nope", "params": meta()}
+        status, payload, _ = self.post(body, expect_status=404)
+        self.assertEqual(proto.METHOD_NOT_FOUND, json.loads(payload)["error"]["code"])
+
+    def test_通知返回202无body(self):
+        body = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        status, payload, _ = self.post(body, expect_status=202)
+        self.assertEqual(b"", payload)
+
+
+class TransportTest(ServerCase):
+    def test_get返回405(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当返回 405")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(405, exc.code)
+
+    def test_错误路径返回404(self):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/other", data=b"{}",
+                                     method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当返回 404")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(404, exc.code)
+
+    def test_缺少令牌返回401(self):
+        data = json.dumps(list_body()).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=data,
+                                     method="POST")
+        req.add_header("MCP-Protocol-Version", proto.MODERN)
+        req.add_header("Mcp-Method", "tools/list")
+        try:
+            urllib.request.urlopen(req, timeout=5)
+            self.fail("应当返回 401")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(401, exc.code)
+
+    def test_恶意origin返回403(self):
+        status, _, _ = self.post(list_body(), {"Origin": "https://evil.example.com"},
+                                 expect_status=403)
+        self.assertEqual(403, status)
+
+    def test_本机origin放行(self):
+        self.post(list_body(), {"Origin": "http://127.0.0.1:5173"}, expect_status=200)
+
+    def test_接受sse时返回事件流(self):
+        status, payload, ctype = self.post(
+            list_body(), {"Accept": "application/json, text/event-stream"},
+            expect_status=200)
+        self.assertIn("text/event-stream", ctype)
+        text = payload.decode()
+        self.assertIn("event: message", text)
+        self.assertIn('"result"', text)
+
+    def test_sse每条只有一行data(self):
+        _, payload, _ = self.post(list_body(),
+                                  {"Accept": "text/event-stream"}, expect_status=200)
+        data_lines = [line for line in payload.decode().splitlines()
+                      if line.startswith("data: ")]
+        self.assertEqual(1, len(data_lines))
+
+
+class OriginHelperTest(unittest.TestCase):
+    def test_本机地址放行(self):
+        self.assertTrue(mcp_http.origin_allowed("http://127.0.0.1:3000", set()))
+        self.assertTrue(mcp_http.origin_allowed("http://localhost:5173", set()))
+
+    def test_没有origin放行(self):
+        self.assertTrue(mcp_http.origin_allowed("", set()))
+
+    def test_外部域名拒绝(self):
+        self.assertFalse(mcp_http.origin_allowed("https://evil.example.com", set()))
+
+    def test_白名单放行(self):
+        self.assertTrue(mcp_http.origin_allowed(
+            "https://ide.example.com", {"https://ide.example.com"}))
+
+
+if __name__ == "__main__":
+    unittest.main()
+

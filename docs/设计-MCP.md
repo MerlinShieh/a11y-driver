@@ -82,6 +82,20 @@ HTTP：先发现代请求；400 且 body 是可识别的现代 JSON-RPC 错误 �
 
 ### 3.2 Streamable HTTP
 
+**已实现**（`server/mcp_http.py`）。要点与实测：
+
+- 单端点 `POST /mcp`；`GET` / `DELETE` 打到这里回 `405`（规范已删除 GET 流端点）。
+- 响应二选一：`Accept` 含 `text/event-stream` → 该请求作用域的 SSE 流（一条 `event: message` 后结束）；否则 JSON。
+- 强制校验（表驱动，`verify_headers()`）：
+  - `MCP-Protocol-Version` 必填且与 `_meta` 一致；
+  - `Mcp-Method` 必填且等于 body 的 `method`；
+  - `Mcp-Name` 在 `tools/call` / `resources/read` / `prompts/get` 必填且等于 `params.name`；
+  - 不一致 → `400` + `-32020`。
+- `Origin` 校验：缺省放行（非浏览器），有则必须是 `localhost` / `127.0.0.1`（或 `--allow-origin` 白名单），否则 `403`。
+- 鉴权：`Authorization: Bearer <MCP 令牌>`；与设备令牌分离（`--token` vs `--device-token`）。
+- 错误码 → HTTP 状态：参数/版本/header 类 `400`，方法不存在 `404`，内部错误 `500`。
+- 不做 SSE 断点续传（规范已删 `Last-Event-ID`）、不做会话（`Mcp-Session-Id` 已删）。
+
 - 单端点 `POST /mcp`，`Accept` 必须同时含 `application/json` 与 `text/event-stream`。
 - 响应二选一：短操作直接 `application/json`；**长操作（`android_run_flow`、`android_scroll_to`）改用 `text/event-stream`**，先推 `notifications/progress`（受 `_meta.progressToken` 控制），最后一条是 response 并结束流。
 - 通知（notification）请求回 `202 Accepted` 无 body。

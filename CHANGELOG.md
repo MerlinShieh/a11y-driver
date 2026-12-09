@@ -5,6 +5,10 @@
 ## [Unreleased]
 
 ### 新增
+- 日志导出：一键合并 `log/` 下所有文件到 `Download/A11yDriver/`，并拉起系统分享面板（无需存储权限）
+- 崩溃兜底：`EngineApp` 安装未捕获异常处理器，崩溃时先把 `E Crash` + 完整栈写进日志再交给系统
+- 引擎自恢复：进程被杀后若系统没能拉起，下次打开界面会检测"上次应运行"并自动恢复（日志有 `I UI 检测到上次引擎应处于运行状态，自动恢复`）
+- MCP Streamable HTTP 传输（`server/mcp_http.py`）：单端点 `POST /mcp`，JSON 与单请求 SSE 双模式，强制 header ↔ body 一致性校验、`Origin` 校验、Bearer 鉴权；错误码映射 HTTP 状态
 - 界面显示版本号（`v0.4.0（build 5）`），报问题先看这一行
 - 日志管理：界面「详细日志」开关（开则额外记录 DEBUG）与「清空日志」按钮；日志落应用私有目录 `log/`，按天分文件、单文件 1 MB 轮转、最多留 5 个
 - 补齐日志覆盖：`ApiServer`（请求/拒绝/异常）、`Commands`（命令名与参数键、异常栈）、`MainActivity`（启停引擎、切模式、换令牌）

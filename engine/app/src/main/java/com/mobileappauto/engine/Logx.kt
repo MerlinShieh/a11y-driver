@@ -194,4 +194,15 @@ object Logx {
         val suffix = if (tr == null) "" else ": ${tr.javaClass.simpleName} ${tr.message ?: ""}"
         return "$timestamp $level $module $msg$suffix"
     }
+
+    /**
+     * 崩溃记录：第一行给结论，后面给完整栈。
+     *
+     * 返回逐行内容而不是一段字符串：调用方按行写日志，单行过长也能被文件轮转正常处理。
+     */
+    fun formatCrash(threadName: String, tr: Throwable): List<String> {
+        val header = "未捕获异常 thread=$threadName type=${tr.javaClass.name} " +
+            "msg=${tr.message ?: "(无)"}"
+        return listOf(header) + tr.stackTraceToString().trimEnd().lines()
+    }
 }

@@ -19,19 +19,55 @@ AI 客户端  ──stdio(JSON-RPC)──▶  server/mcp_stdio.py  ──HTTP─
 
 ## 2. 启动
 
+### 2.1 stdio（本地客户端拉起）
+
 ```bash
-python server/mcp_stdio.py --token <令牌> --url http://127.0.0.1:7912
+python server/mcp_stdio.py --token <设备令牌> --url http://127.0.0.1:7912
+```
+
+### 2.2 Streamable HTTP（多客户端共享 / 远程）
+
+```bash
+python server/mcp_http.py --token <MCP访问令牌> --device-token <设备令牌> --port 8931
 ```
 
 | 参数 | 说明 |
 |---|---|
-| `--token` | 设备令牌（也可用环境变量 `A11Y_TOKEN`） |
-| `--url` | 引擎或 hub 地址，默认 `http://127.0.0.1:7912` |
-| `--allow-shell` | 额外注册 `android_shell`（默认不暴露；底层需 Shizuku/root） |
-| `--log-level` | 日志级别，默认 `WARNING`；**日志只走 stderr**，不污染协议流 |
+| `--token` | **MCP 层**的访问令牌（`Authorization: Bearer`）；与设备令牌是两件事 |
+| `--device-token` | 设备 / hub 的令牌 |
+| `--url` | 设备引擎或 hub 地址，默认 `http://127.0.0.1:7912` |
+| `--bind` | 默认 `127.0.0.1`；对外暴露请务必设令牌 |
+| `--path` | 端点路径，默认 `/mcp` |
+| `--allow-shell` | 额外注册 `android_shell` |
+| `--allow-origin` | 额外放行的浏览器 Origin，可重复 |
 
-> stdio 模式下它是"被客户端拉起的子进程"，不要手动在终端里运行等输入——
-> 手工验证请用第 5 节的管道方式。
+客户端就是 POST 到 `http://127.0.0.1:8931/mcp`，必须带这几个 header：
+
+```
+Authorization: Bearer <MCP访问令牌>
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/list                  ← 必须等于 body 的 method
+Mcp-Name: android_device                ← 仅 tools/call / resources/read / prompts/get
+Content-Type: application/json
+```
+
+手工验证：
+
+```bash
+curl -s http://127.0.0.1:8931/mcp \
+  -H "Authorization: Bearer <MCP访问令牌>" \
+  -H "MCP-Protocol-Version: 2026-07-28" \
+  -H "Mcp-Method: tools/call" \
+  -H "Mcp-Name: android_device" \
+  -H "Content-Type: application/json" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call",
+       "params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"},"name":"android_device","arguments":{}}}'
+```
+
+响应二选一：`Accept` 里含 `text/event-stream` 就回该请求作用域的 SSE 流，否则回 JSON。
+
+> 规范强制项：header 与 body 不一致会被拒（`400` + `-32020`）；未知方法回 `404` + `-32601`；
+> 协议版本不支持回 `400` + `-32022`；通知（无 `id`）回 `202` 且无 body。
 
 ---
 
@@ -74,6 +110,7 @@ python server/mcp_stdio.py --token <令牌> --url http://127.0.0.1:7912
 | `ping` / `logging/setLevel` | ✅ | 老协议兼容，直接应答 |
 | `resources/*`、`prompts/*` | ❌ | 暂不声明也不实现，见设计文档 §11 |
 
+传输：**stdio 与 Streamable HTTP 均已实现**。
 协议版本：同时支持 `2026-07-28`（无状态，`server/discover` + `_meta`）与 `2025-11-25`（`initialize` 握手）。
 
 ---

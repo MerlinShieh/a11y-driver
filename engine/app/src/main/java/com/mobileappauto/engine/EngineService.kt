@@ -29,6 +29,9 @@ class EngineService : Service() {
         const val KEY_MODE = "mode"
         const val KEY_REVERSE = "reverse"
 
+    /** 用户期望的运行状态，用于崩溃/被杀后自动恢复 */
+    const val KEY_WANT_RUNNING = "want_running"
+
         const val DEFAULT_PORT = 7912
         const val DEFAULT_REVERSE = "10.0.2.2:7913"
         const val MODE_SERVER = "server"
@@ -89,13 +92,21 @@ class EngineService : Service() {
         }
 
         fun start(ctx: Context) {
+            // 记下"用户希望它开着"：进程被系统杀掉或崩溃后，下次打开界面能自动恢复。
+            // 单靠 START_STICKY 在 Android 12+ 并不可靠——前台服务不允许从后台拉起。
+            prefs(ctx).edit().putBoolean(KEY_WANT_RUNNING, true).apply()
             val intent = Intent(ctx, EngineService::class.java)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(intent) else ctx.startService(intent)
         }
 
         fun stop(ctx: Context) {
+            prefs(ctx).edit().putBoolean(KEY_WANT_RUNNING, false).apply()
             ctx.stopService(Intent(ctx, EngineService::class.java))
         }
+
+        /** 上次是否处于"应运行"状态；界面启动时据此决定要不要自动拉起。 */
+        fun wantedRunning(ctx: Context): Boolean =
+            prefs(ctx).getBoolean(KEY_WANT_RUNNING, false)
     }
 
     private var server: ApiServer? = null

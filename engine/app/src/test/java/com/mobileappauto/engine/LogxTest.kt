@@ -83,4 +83,20 @@ class LogxTest {
         assertEquals(2, Logx.pickSequence(listOf(full)))
         assertEquals(3, Logx.pickSequence(listOf(full, full)))
     }
+
+    @Test
+    fun `崩溃记录首行给结论后面给栈`() {
+        val lines = Logx.formatCrash("main", IllegalStateException("炸了"))
+        assertTrue(lines.first().contains("main"))
+        assertTrue(lines.first().contains("IllegalStateException"))
+        assertTrue(lines.first().contains("炸了"))
+        // 后面要能定位到出事的代码行
+        assertTrue(lines.drop(1).any { it.contains("LogxTest") })
+    }
+
+    @Test
+    fun `崩溃记录不会因为空消息报错`() {
+        val lines = Logx.formatCrash("worker", RuntimeException())
+        assertTrue(lines.first().contains("(无)"))
+    }
 }

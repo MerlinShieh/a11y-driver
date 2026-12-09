@@ -28,6 +28,9 @@ class MainActivity : Activity() {
     private lateinit var versionText: TextView
     private lateinit var logInfo: TextView
     private lateinit var logSwitch: android.widget.Switch
+
+    /** 只在本次进程生命周期里尝试恢复一次，避免反复拉起 */
+    private var restoreAttempted = false
     private lateinit var shellStatus: TextView
     private lateinit var shellInput: EditText
     private lateinit var shellOutput: TextView
@@ -237,6 +240,8 @@ class MainActivity : Activity() {
 
         root.addView(logRow)
 
+        root.addView(button("导出日志（下载/A11yDriver）") { exportLogs() })
+
         root.addView(TextView(this).apply {
             textSize = 12f
             setPadding(0, 32, 0, 0)
@@ -260,6 +265,22 @@ class MainActivity : Activity() {
         pollCount = 0
         pollHandler.removeCallbacks(pollTask)
         pollHandler.post(pollTask)
+        maybeRestoreEngine()
+    }
+
+    /**
+     * 崩溃或被系统杀掉后，进程重启时服务不会自己回来（START_STICKY 在 12+ 不可靠）。
+     * 只要上次是"用户希望运行"，打开界面就自动拉起一次，避免 PC 侧莫名其妙全是 503。
+     */
+    private fun maybeRestoreEngine() {
+        if (EngineService.running || !EngineService.wantedRunning(this)) return
+        if (restoreAttempted) return
+        restoreAttempted = true
+        Logx.i("UI", "检测到上次引擎应处于运行状态，自动恢复")
+        pollHandler.postDelayed({
+            EngineService.start(this)
+            pollHandler.postDelayed({ refresh() }, 800)
+        }, 300)
     }
 
     override fun onPause() {
@@ -320,6 +341,32 @@ class MainActivity : Activity() {
             )
         }
         if (logSwitch.isChecked != Logx.verbose) logSwitch.isChecked = Logx.verbose
+    }
+
+    /** 导出日志到「下载/A11yDriver」并拉起系统分享面板。 */
+    private fun exportLogs() {
+        Thread {
+            val result = LogExport.export(this)
+            runOnUiThread {
+                if (!result.ok) {
+                    android.widget.Toast.makeText(
+                        this, "导出失败：${result.error}", android.widget.Toast.LENGTH_LONG
+                    ).show()
+                    return@runOnUiThread
+                }
+                android.widget.Toast.makeText(
+                    this, "已导出到 ${result.path}", android.widget.Toast.LENGTH_LONG
+                ).show()
+                LogExport.shareIntent(result)?.let { intent ->
+                    try {
+                        startActivity(Intent.createChooser(intent, "分享日志"))
+                    } catch (t: Throwable) {
+                        Logx.w("UI", "拉起分享失败：${t.message}")
+                    }
+                }
+                refreshLogInfo()
+            }
+        }.start()
     }
 
     private fun formatSize(bytes: Long): String = when {
