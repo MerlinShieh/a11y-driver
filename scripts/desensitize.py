@@ -110,6 +110,13 @@ def scan(root: str):
 
 
 def main() -> int:
+    # Windows 控制台默认 GBK，打印 ✅ 会直接抛 UnicodeEncodeError；
+    # 输出退化为 UTF-8 + 替换字符，不让"报告本身"变成失败原因。
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     ap = argparse.ArgumentParser(description="脱敏检查")
     ap.add_argument("--root", default=os.path.join(os.path.dirname(__file__), ".."))
     ap.add_argument("--fail-on", choices=["block", "warn", "none"], default="block")

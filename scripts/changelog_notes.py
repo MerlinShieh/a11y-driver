@@ -77,6 +77,13 @@ def default_changelog() -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Windows 控制台默认 GBK，输出中文与符号前先切到 UTF-8，避免脚本自身崩掉
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     parser = argparse.ArgumentParser(description="从 CHANGELOG.md 提取指定版本的发布说明")
     parser.add_argument("--version", required=True, help="版本号，不含前缀 v（如 0.3.0 / Unreleased）")
     parser.add_argument("--file", default=default_changelog(), help="CHANGELOG 路径")
