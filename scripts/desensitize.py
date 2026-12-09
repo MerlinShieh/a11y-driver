@@ -34,6 +34,8 @@ ALLOW_PATTERNS = [
     r"10\.0\.2\.15",
     r"192\.168\.x\.x", r"<token>", r"<令牌>", r"<设备型号>",
     r"example\.com", r"<user>", r"<工作目录>",
+    # 打了码再打印是允许的：mask_token(args.token) / _mask(...)
+    r"mask_token", r"mask\(",
 ]
 ALLOW_RE = re.compile("|".join(ALLOW_PATTERNS))
 
@@ -72,6 +74,10 @@ RULES = [
          r"\b(?:10\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d{1,3}\.\d{1,3}\b",
          "文档里用 x.x 或 127.0.0.1"),
     Rule("设备型号", "WARN", r"\b(?:23127PN0CC|Pixel \d|SM-[A-Z0-9]{4,})\b", "真机型号不写进仓库"),
+    # 把令牌/口令直接插进日志或打印：控制台输出最容易被复制进 issue
+    Rule("日志打印令牌", "BLOCK",
+         r"(?:log\.\w+|logger\.\w+|print)\([^\n]*\{[^}\n]*\b(?:token|secret|password|passwd)\b[^}\n]*\}",
+         "改成 mask_token(...) 或只打印「已设置」"),
 ]
 
 

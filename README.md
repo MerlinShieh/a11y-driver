@@ -4,7 +4,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 用 **Android 无障碍服务** 实现手机端自动化执行引擎：不做 AI Agent，而是提供一套类似 uiautomator2 的
-**确定性命令接口**，让脚本 / CI 能驱动真机做自动化测试与重复操作——**不依赖 ADB 也能跑**。
+**确定性命令接口**，让脚本 / CI 能驱动手机（真机或模拟器）做自动化测试与重复操作——**不依赖 ADB 也能跑**。
 
 ## 能力
 
@@ -91,6 +91,8 @@ python server/a11y_cli.py devices
 | [使用：CLI](docs/使用-CLI.md) | 命令、参数规则、退出码、错误码处置 |
 | [使用：MCP](docs/使用-MCP.md) | 接进 AI 客户端、已实现方法、不装客户端怎么验证 |
 | [日志与排障](docs/日志与排障.md) | 级别策略、日志文件位置与清理、覆盖审计、排障顺序 |
+| [第三方依赖许可证](docs/第三方依赖许可证.md) | 运行时/构建期/测试依赖与许可证，合规义务 |
+| [审计报告 0.4.0](docs/审计报告-0.4.0.md) | 发布前的脱敏、安全、代码审计结论与已知风险 |
 
 ## 排障
 
@@ -103,3 +105,4 @@ powershell -ExecutionPolicy Bypass -File scripts/check-state.ps1 -Token <令牌>
 ## 许可证
 
 [MIT](LICENSE) © 2026 MerlinShieh
+

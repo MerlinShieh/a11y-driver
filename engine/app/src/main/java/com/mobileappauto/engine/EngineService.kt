@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
-import java.util.UUID
 
 /**
  * 前台服务：承载两种工作模式
@@ -64,8 +63,17 @@ class EngineService : Service() {
             return fresh
         }
 
-        fun randomToken(): String =
-            UUID.randomUUID().toString().replace("-", "").substring(0, 16)
+        /**
+         * 令牌：16 位十六进制。
+         *
+         * 用 `SecureRandom` 而不是 `UUID.randomUUID()` 截断——后者虽然内部也用安全随机，
+         * 但截断到 16 位后语义上容易被误读成"UUID 的一部分"。这里显式取 8 字节（64 位）。
+         */
+        fun randomToken(): String {
+            val bytes = ByteArray(8)
+            java.security.SecureRandom().nextBytes(bytes)
+            return bytes.joinToString("") { "%02x".format(it) }
+        }
 
         /** 用户手动指定令牌；传空则恢复为随机生成 */
         fun setToken(ctx: Context, value: String) {
@@ -242,3 +250,4 @@ class EngineService : Service() {
             .build()
     }
 }
+

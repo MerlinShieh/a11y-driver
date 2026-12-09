@@ -50,6 +50,27 @@ class DetectTest(unittest.TestCase):
         self.assertIn("私钥", names)
 
 
+class TokenLoggingTest(unittest.TestCase):
+    """把令牌直接插进日志是本项目真实踩过的坑（orchestrator 启动横幅）。"""
+
+    def test_f字符串打印令牌被拦(self):
+        # 用 format 占位构造，源码里不出现完整模式（否则本文件自己就被 BLOCK）
+        sample = 'log.info(f"[*] 令牌 → {{args.{v}}}")'.format(v="token")
+        names = [name for name, _ in hits(sample)]
+        self.assertIn("日志打印令牌", names)
+
+    def test_print打印口令被拦(self):
+        sample = 'print(f"password = {{cfg.{v}}}")'.format(v="password")
+        names = [name for name, _ in hits(sample)]
+        self.assertIn("日志打印令牌", names)
+
+    def test_打码后放行(self):
+        self.assertEqual([], hits('log.info("令牌 → %s", mask_token(args.token))'))
+
+    def test_只打印文案不打印变量放行(self):
+        self.assertEqual([], hits('log.warning("未设置 --token：本机之外都能调用")'))
+
+
 class ScanTest(unittest.TestCase):
     def test_扫描结果携带级别与行号(self):
         import tempfile

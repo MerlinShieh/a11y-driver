@@ -34,6 +34,15 @@ log = setup("mae.orchestrator")
 # 不写死本机路径：优先环境变量，其次 PATH
 ADB = os.environ.get("ADB") or shutil.which("adb") or "adb"
 
+
+def mask_token(token: str) -> str:
+    """令牌脱敏：只露首尾各 2 位，够确认"是不是同一把"，不足以复原。"""
+    if not token:
+        return "(空)"
+    if len(token) <= 6:
+        return "*" * len(token)
+    return f"{token[:2]}…{token[-2:]}（{len(token)} 位）"
+
 UI_ROUTES = {
     "/v1/ping", "/v1/device", "/v1/devices", "/v1/capabilities", "/v1/hierarchy", "/v1/find", "/v1/findall",
     "/v1/wait", "/v1/waitstable", "/v1/scroll", "/v1/click", "/v1/longclick",
@@ -274,7 +283,8 @@ def main() -> None:
     else:
         log.info("[*] Shell 通道   → 已禁用（--no-adb）")
     log.info(f"[*] 本服务监听   → http://127.0.0.1:{args.port}")
-    log.info(f"[*] 令牌         → {args.token}")
+    # 不打印令牌本身：控制台输出常被复制进 issue / 聊天记录（工程规范第 3 条）
+    log.info("[*] 令牌         → 已设置（%s，不打印）", mask_token(args.token))
 
     httpd = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler())
     try:
@@ -285,3 +295,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+

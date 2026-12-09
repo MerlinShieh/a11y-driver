@@ -30,6 +30,11 @@
 - `docs/设计-CLI.md`：CLI 与工具层设计，含文档同步的可执行检查
 
 ### 修复
+- **安全**：编排器启动时把设备令牌全文打进日志 → 改为只露首尾 2 位
+- **安全**：`allowBackup` 由 true 改为 false（避免令牌随备份外流）
+- **安全**：`BootReceiver` 由 `exported="true"` 改为 `"false"`
+- 令牌生成改用 `SecureRandom`（8 字节 / 64 位十六进制），语义上不再暗示与 UUID 有关
+- 脱敏脚本新增「日志打印令牌」BLOCK 规则，CI 阈值收紧为 `--fail-on warn`
 - 启动/停止引擎改为**同一个按钮的两种状态**（原先是两个按钮，引擎没跑时"停止"也能点，状态与操作对不上）
 - root 探测移出启动路径：此前每次启动引擎都会弹超级用户授权框，现改为界面上「检测 root」按钮主动触发
 - `scripts/desensitize.py`、`scripts/changelog_notes.py` 在非 UTF-8 控制台（Windows 默认 GBK）下打印中文会崩溃

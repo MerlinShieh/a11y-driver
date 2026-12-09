@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: 扫描敏感信息
-        run: python scripts/desensitize.py --root . --fail-on block
+        run: python scripts/desensitize.py --root . --fail-on warn
 
   android:
     name: Android 构建与单测
@@ -83,3 +83,4 @@ jobs:
           name: app-debug
           path: engine/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
