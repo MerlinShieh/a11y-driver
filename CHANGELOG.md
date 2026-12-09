@@ -7,7 +7,9 @@
 ### 新增
 - `GET /v1/device`：设备身份（`install_id` / 型号 / 系统版本 / 指纹），**不依赖无障碍**，供装机阶段与多机绑定使用
 - 引擎首启生成 32 位十六进制 `install_id`，随反连 `hello` 帧上报；两台模拟器（Android 15 / Android 12）实测互不相同，同设备换端口与重启后不变
-- `docs/设计-CLI.md`：CLI 与 MCP 共用同一份工具注册表
+- `server/tools.py`：工具注册表，MCP / CLI / Python 客户端共用的唯一来源（23 个工具）
+- `server/a11y_cli.py`：命令行入口 `list` / `help` / `call` / `devices` / `raw`，参数由 schema 推导
+- `docs/设计-CLI.md`：CLI 与工具层设计，含文档同步的可执行检查
 
 ### 修复
 - 启动/停止引擎改为**同一个按钮的两种状态**（原先是两个按钮，引擎没跑时"停止"也能点，状态与操作对不上）
@@ -15,7 +17,7 @@
 - `scripts/desensitize.py`、`scripts/changelog_notes.py` 在非 UTF-8 控制台（Windows 默认 GBK）下打印中文会崩溃
 
 ### 计划
-- REQ-024：CLI 子命令 `list` / `help` / `call` / `devices` / `raw`，见 [`docs/设计-CLI.md`](docs/设计-CLI.md)
+- REQ-024 收尾：MCP 侧改为直接从 `server/tools.py` 取工具清单（C3），届时 `cli list` 与 MCP `tools/list` 完全一致
 
 ## [0.3.1] - 2026-12-09
 

@@ -36,29 +36,32 @@ MCP 协议本身不复杂，难的是**它把"一次操作"包装成了协议协
 
 ```bash
 # 列出全部工具（含一行摘要）——数据来自注册表，不是手写帮助
-python -m a11y_cli list
+python server/a11y_cli.py list
 
 # 看某个工具的参数（由 schema 渲染，不会与实现脱节）
-python -m a11y_cli help android_click
+python server/a11y_cli.py help android_click
 
 # 调用
-python -m a11y_cli call android_click --text 登录 --device 127.0.0.1:5557
+python server/a11y_cli.py call android_click --selector-text 登录 --device 127.0.0.1:5557
 
 # 万能逃生口（调试时用，不参与 MCP）
-python -m a11y_cli raw GET /v1/hierarchy
+python server/a11y_cli.py raw GET /v1/hierarchy
 
 # 设备列表
-python -m a11y_cli devices
+python server/a11y_cli.py devices
 ```
+
+> 入口就是 `server/a11y_cli.py`，与 `server/hub.py`、`server/orchestrator.py` 同级，
+> 不额外做包安装，也不依赖第三方库。
 
 约定：
 
 | 项 | 规则 |
 |---|---|
 | 参数名 | schema 里的 `text` / `timeoutMs` → `--text` / `--timeout-ms`（自动 camelCase → kebab-case） |
-| 嵌套对象 | `selector.text` → `--selector-text`，与参数名同规则 |
-| 输出 | 默认人类可读；`--json` 输出原始 JSON，便于 `jq` 与 CI 断言 |
-| 退出码 | `0` 成功；`1` 执行失败（`isError`）；`2` 参数错误；`3` 设备不可达 |
+| 嵌套对象 | `selector.text` → `--selector-text`，与参数名同规则；也可 `--selector '{"text":"登录"}'` 直传 JSON |
+| 输出 | 默认人类可读；`--json` 输出原始 JSON，**可写在命令任意位置** |
+| 退出码 | `0` 成功；`1` 执行失败（`isError`）；`2` 参数错误；`3` 连不上引擎 |
 | 令牌 | 环境变量 `A11Y_TOKEN`，或 `--token`；不写进命令行历史则由 `--token-stdin` 读入 |
 | 地址 | `A11Y_DEVICE` 环境变量或 `--device`，与多机管理的地址一致 |
 
