@@ -17,7 +17,14 @@ object Commands {
     private val NO_A11Y_REQUIRED = setOf("ping", "device", "capabilities", "shell", "cancel", "ops")
 
     fun exec(cmd: String, p: JSONObject): JSONObject {
+        // 只记命令名与参数键，不记参数值：text 里可能是账号、验证码这类内容
+        if (Logx.verbose) {
+            val keys = p.keys().asSequence().toList().sorted()
+            Logx.d("Cmd", "执行 $cmd keys=$keys")
+        }
+
         if (cmd !in NO_A11Y_REQUIRED && !AutoAccessibilityService.isReady()) {
+            Logx.w("Cmd", "$cmd 被拒绝：无障碍未就绪")
             return JSONObject().put("ok", false).put("error", "ACCESSIBILITY_NOT_READY")
         }
 
@@ -294,6 +301,8 @@ object Commands {
                 else -> JSONObject().put("ok", false).put("error", "UNKNOWN_COMMAND").put("cmd", cmd)
             }
         } catch (t: Throwable) {
+            // 这类异常原来被吞成一行 error 字符串，排查时完全看不到栈
+            Logx.e("Cmd", "$cmd 执行异常", t)
             JSONObject().put("ok", false).put("error", t.toString())
         }
     }

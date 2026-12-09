@@ -14,14 +14,21 @@ class ApiServer(port: Int, private val token: String) : NanoHTTPD(port) {
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri ?: "/"
         val method = session.method?.name ?: "GET"
+        val startedAt = System.currentTimeMillis()
+        Logx.d("Server", "$method $uri")
 
         if (session.headers["x-auth-token"] != token) {
+            Logx.w("Server", "$method $uri 令牌不匹配，已拒绝")
             return json(Response.Status.UNAUTHORIZED, JSONObject().put("ok", false).put("error", "UNAUTHORIZED"))
         }
 
         return try {
-            route(session, uri, method)
+            val response = route(session, uri, method)
+            Logx.d("Server", "$method $uri → ${response.status?.requestStatus} " +
+                "(${System.currentTimeMillis() - startedAt}ms)")
+            response
         } catch (t: Throwable) {
+            Logx.e("Server", "$method $uri 处理异常", t)
             json(Response.Status.INTERNAL_ERROR, JSONObject().put("ok", false).put("error", t.toString()))
         }
     }

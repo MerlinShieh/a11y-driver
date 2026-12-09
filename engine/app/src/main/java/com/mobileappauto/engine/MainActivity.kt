@@ -25,6 +25,9 @@ class MainActivity : Activity() {
     private lateinit var modeHint: TextView
     private lateinit var a11yButton: Button
     private lateinit var engineButton: Button
+    private lateinit var versionText: TextView
+    private lateinit var logInfo: TextView
+    private lateinit var logSwitch: android.widget.Switch
     private lateinit var shellStatus: TextView
     private lateinit var shellInput: EditText
     private lateinit var shellOutput: TextView
@@ -46,6 +49,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DeviceInfo.init(applicationContext)
+        Logx.init(applicationContext)
+        Logx.i("UI", "界面启动，版本 ${versionLabel()}")
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -57,6 +62,15 @@ class MainActivity : Activity() {
             textSize = 22f
             setTypeface(null, Typeface.BOLD)
         })
+
+        // 版本号：报问题时第一句话就得说清是哪个版本
+        versionText = TextView(this).apply {
+            text = versionLabel()
+            textSize = 13f
+            setTextColor(Color.GRAY)
+            setPadding(0, 4, 0, 0)
+        }
+        root.addView(versionText)
 
         status = TextView(this).apply {
             textSize = 15f
@@ -112,6 +126,7 @@ class MainActivity : Activity() {
                 ).show()
             } else {
                 tokenInput.setText(EngineService.randomToken())
+                Logx.i("UI", "已重新生成令牌")
             }
         })
 
@@ -132,10 +147,12 @@ class MainActivity : Activity() {
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         row.addView(button("反连模式") {
+            Logx.i("UI", "切换模式：反连")
             EngineService.saveConfig(this, EngineService.MODE_REVERSE, reverseInput.text.toString().trim())
             restartEngine()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(button("服务端模式") {
+            Logx.i("UI", "切换模式：服务端")
             EngineService.saveConfig(this, EngineService.MODE_SERVER, reverseInput.text.toString().trim())
             restartEngine()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -180,6 +197,45 @@ class MainActivity : Activity() {
             text = "（输出会显示在这里）"
         }
         root.addView(shellOutput)
+
+        // ---------- 日志管理 ----------
+        root.addView(TextView(this).apply {
+            text = "日志"
+            textSize = 15f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 40, 0, 4)
+        })
+
+        logInfo = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.DKGRAY)
+            setTextIsSelectable(true)
+        }
+        root.addView(logInfo)
+
+        val logRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        logSwitch = android.widget.Switch(this).apply {
+            text = "详细日志"
+            textSize = 14f
+            isChecked = Logx.verbose
+            setOnCheckedChangeListener { _, checked ->
+                Logx.setVerbose(this@MainActivity, checked)
+                refreshLogInfo()
+            }
+        }
+        logRow.addView(logSwitch,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        logRow.addView(button("清空日志") {
+            val removed = Logx.clearLogs(this)
+            android.widget.Toast.makeText(
+                this, "已删除 $removed 个日志文件", android.widget.Toast.LENGTH_SHORT
+            ).show()
+            refreshLogInfo()
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        root.addView(logRow)
 
         root.addView(TextView(this).apply {
             textSize = 12f
@@ -227,14 +283,49 @@ class MainActivity : Activity() {
      */
     private fun toggleEngine() {
         if (EngineService.running) {
+            Logx.i("UI", "用户停止引擎")
             EngineService.stop(this)
             pollHandler.postDelayed({ refresh() }, 500)
         } else {
+            Logx.i("UI", "用户启动引擎（模式 ${EngineService.mode(this)}）")
             EngineService.setToken(this, tokenInput.text.toString())
             pollCount = 0
             EngineService.start(this)
             pollHandler.postDelayed(pollTask, 500)
         }
+    }
+
+    /** 界面上显示的版本号；报问题时先看这一行。 */
+    private fun versionLabel(): String = try {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val code = if (android.os.Build.VERSION.SDK_INT >= 28) {
+            info.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            info.versionCode.toLong()
+        }
+        "v${info.versionName}（build $code）"
+    } catch (t: Throwable) {
+        "版本未知"
+    }
+
+    private fun refreshLogInfo() {
+        val (files, bytes) = Logx.stats(this)
+        logInfo.text = buildString {
+            append("文件：$files 个 / ${formatSize(bytes)}\n")
+            append("目录：${Logx.logDir(this@MainActivity).absolutePath}\n")
+            append(
+                if (Logx.verbose) "级别：DEBUG 及以上（含详细日志）"
+                else "级别：INFO 及以上"
+            )
+        }
+        if (logSwitch.isChecked != Logx.verbose) logSwitch.isChecked = Logx.verbose
+    }
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes >= 1024 * 1024 -> "%.1f MB".format(bytes / 1024.0 / 1024.0)
+        bytes >= 1024 -> "%.0f KB".format(bytes / 1024.0)
+        else -> "$bytes B"
     }
 
     private fun runShellCommand() {
@@ -345,6 +436,8 @@ class MainActivity : Activity() {
         engineButton.text =
             if (EngineService.running) "② 停止执行引擎" else "② 启动执行引擎"
 
+        refreshLogInfo()
+
         val ip = localIpv4()
         address.text = if (mode == EngineService.MODE_REVERSE) {
             "模式：反连 → ${EngineService.reverseAddress(this)}\n令牌：$token"
@@ -396,3 +489,4 @@ class MainActivity : Activity() {
         }
     }
 }
+
