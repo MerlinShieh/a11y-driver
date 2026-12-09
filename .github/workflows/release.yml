@@ -33,22 +33,31 @@ jobs:
 
       # 标签与 versionName 不一致是最常见的发版事故：装出来的包版本号和
       # Release 标题对不上。这里直接拦死。
+      # 预演（dry_run）允许从任意分支跑，因为不发 Release，也就没有标签可对。
       - name: 校验标签与版本号
         run: |
           set -euo pipefail
-          if [ "${GITHUB_REF#refs/tags/v}" = "$GITHUB_REF" ]; then
-            echo "::error::只能由 v* 标签触发，当前 ref=$GITHUB_REF"
-            exit 1
-          fi
-          TAG_VER="${GITHUB_REF#refs/tags/v}"
           GRADLE_VER=$(grep -oE 'versionName = "[^"]+"' engine/app/build.gradle.kts \
             | head -1 | sed -E 's/.*"([^"]+)".*/\1/')
-          echo "标签版本=${TAG_VER}　gradle版本=${GRADLE_VER}"
-          if [ "$TAG_VER" != "$GRADLE_VER" ] && [[ "$TAG_VER" != "$GRADLE_VER"-* ]]; then
-            echo "::error::标签 v${TAG_VER} 与 versionName ${GRADLE_VER} 不一致"
-            exit 1
+          DRY="${{ github.event.inputs.dry_run }}"
+
+          if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then
+            TAG_VER="${GITHUB_REF#refs/tags/v}"
+            echo "标签版本=${TAG_VER}　gradle版本=${GRADLE_VER}"
+            if [ "$TAG_VER" != "$GRADLE_VER" ] && [[ "$TAG_VER" != "$GRADLE_VER"-* ]]; then
+              echo "::error::标签 v${TAG_VER} 与 versionName ${GRADLE_VER} 不一致"
+              exit 1
+            fi
+            VERSION="$TAG_VER"
+          else
+            if [ "$DRY" != "true" ]; then
+              echo "::error::只能由 v* 标签触发，当前 ref=$GITHUB_REF（预演请勾选 dry_run）"
+              exit 1
+            fi
+            echo "::notice::预演模式，版本取 gradle 的 ${GRADLE_VER}"
+            VERSION="$GRADLE_VER"
           fi
-          echo "VERSION=${TAG_VER}" >> "$GITHUB_ENV"
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v5
         with:
