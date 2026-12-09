@@ -61,6 +61,9 @@ class MainActivity : Activity() {
         status = TextView(this).apply {
             textSize = 15f
             setPadding(0, 32, 0, 12)
+            // 状态行数会变（1~3 行），下面的按钮跟着上下跳，手指容易点偏；
+            // 固定预留 5 行，按钮位置就稳定了
+            setMinLines(5)
         }
         root.addView(status)
 
