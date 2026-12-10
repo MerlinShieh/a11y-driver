@@ -84,6 +84,52 @@ class SingleSourceTest(unittest.TestCase):
             source = read("server", name)
             self.assertNotIn("SLOW_TIMEOUT_S =", source, f"{name} 自己定义了超时常量")
 
+    def test_CLI不许绕过call_tool直连fetch(self):
+        """`fetch` 的默认超时是写死的 60s，绕过 `call_tool` 就等于绕过 timeoutMs。
+
+        这是三次复核**修完 R7 之后**才暴露的：规则本身对了，但 CLI 还在直连 fetch，
+        实测 `--timeout-ms 70000` 仍在 60.6s 被掐断。
+        """
+        source = read("server", "a11y_cli.py")
+        self.assertIn("from rest_call import call_tool", source)
+        self.assertNotIn(
+            "fetch(tool.method, base + tool.path", source,
+            "CLI 又绕过 call_tool 直连 fetch 了，timeoutMs 会失效")
+
+    def test_客户端也不许写死传输超时(self):
+        """`client/engine_client.py` 是第六处自己算超时的地方。
+
+        它在 0.4.6 之后仍用构造时的 15s 默认值：`wait_for(timeout=20)` 实测在
+        15.1s 抛出客户端 `TimeoutError`，而引擎还在等——调用方看到的是失败，
+        实际是「我们没耐心」。这类问题只有真跑一次才会暴露，静态看代码很"正常"。
+        """
+        source = read("client", "engine_client.py")
+        self.assertIn("from timeout_policy import timeout_for", source)
+        self.assertNotIn("timeout=timeout or self.timeout", source,
+                         "客户端又退回写死的默认超时了")
+        self.assertIn("transport_timeout(", source)
+
+    def test_客户端按timeoutMs推算传输超时(self):
+        sys.path.insert(0, os.path.join(ROOT, "client"))
+        import engine_client
+
+        self.assertEqual(125.0, engine_client.transport_timeout(
+            "wait", {"timeoutMs": 120000}, 15.0))
+        # 没带 timeoutMs 就拿不到意图，只能用默认值
+        self.assertEqual(15.0, engine_client.transport_timeout("ping", None, 15.0))
+        self.assertEqual(15.0, engine_client.transport_timeout("ping", {}, 15.0))
+
+    def test_所有调用方都走call_tool而非fetch(self):
+        for name in ("a11y_cli.py", "mcp_dispatch.py"):
+            source = read("server", name)
+            self.assertIn("call_tool(", source, f"{name} 没有走 call_tool")
+            for line in source.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                self.assertFalse(stripped.startswith("fetch(tool."),
+                                 f"{name} 里有绕过 call_tool 的 fetch(tool.*) 调用")
+
 
 class ResponseLimitTest(unittest.TestCase):
     """R8：4K 的 raw 截图 base64 后约 44 MB，32 MB 会挡住它。"""

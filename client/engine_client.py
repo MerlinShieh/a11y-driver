@@ -3,14 +3,37 @@
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
+# 超时规则只允许有一个出处（见 server/timeout_policy.py 的模块注释）。
+# 客户端与 CLI/MCP 用的是同一个模型：给了 timeoutMs 就按它算，否则用构造时的默认值。
+# 这里把 server/ 挂进路径只为复用它——本仓库整体分发，client 不单独发布。
+_SERVER_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server")
+if os.path.isdir(_SERVER_DIR) and _SERVER_DIR not in sys.path:
+    sys.path.insert(0, _SERVER_DIR)
+
+from timeout_policy import timeout_for  # noqa: E402
+
 
 class EngineError(RuntimeError):
     pass
+
+
+def transport_timeout(cmd: str, payload: dict | None, default: float) -> float:
+    """算出这次请求该等多久。
+
+    引擎的 `timeoutMs` 说的是「引擎愿意跑多久」，传输层必须比它更耐心，
+    否则客户端先超时、引擎还在跑，调用方拿到的却是失败（0.4.6 复查发现的
+    `wait_for(timeout=20)` 在 15.1s 被掐断就是这么来的）。
+    """
+    if isinstance(payload, dict) and "timeoutMs" in payload:
+        return timeout_for(cmd, payload)
+    return default
 
 
 class EngineClient:
@@ -45,9 +68,14 @@ class EngineClient:
                 data = json.dumps(body, ensure_ascii=False).encode("utf-8")
                 headers["Content-Type"] = "application/json"
 
+        # 调用方没显式给超时，就按 timeoutMs 推算；只带 device 这类元数据时不算数
+        waited = timeout
+        if waited is None:
+            waited = transport_timeout(path.rsplit("/", 1)[-1], payload, self.timeout)
+
         req = urllib.request.Request(self.base + path, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=waited) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")

@@ -30,7 +30,7 @@ from datetime import datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import tools  # noqa: E402
-from rest_call import fetch, request  # noqa: E402  （与 MCP 共用同一套传输）
+from rest_call import call_tool, fetch, request  # noqa: E402  （与 MCP 共用同一套传输）
 
 DEFAULT_URL = "http://127.0.0.1:7912"
 
@@ -239,7 +239,9 @@ def cmd_call(rest: list[str], base: str, token: str, as_json: bool,
     payload = tool.payload_for(payload)
 
     try:
-        _, content_type, raw = fetch(tool.method, base + tool.path, token, payload or None)
+        # 走 call_tool 而不是 fetch：只有它会把 timeoutMs 换算成传输层超时
+        # （三次复核 R7 只改了 fetch 的调用方之一，CLI 仍在 60s 被自己掐断）
+        _, content_type, raw = call_tool(tool, payload, base, token)
     except urllib.error.HTTPError as exc:
         print(f"HTTP {exc.code}：{base}{tool.path}", file=sys.stderr)
         return EXIT_OFFLINE

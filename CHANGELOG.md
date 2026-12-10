@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+### 修复
+
+- **Python 客户端不再用写死的 15s 掐断长等待**。`client/engine_client.py` 是第六处自己算传输超时的地方：`wait_for(timeout=20)` 实测在 **15.1s** 抛出客户端 `TimeoutError`，而引擎还在等服务端——调用方看到的是失败，实际是客户端没耐心。现在带 `timeoutMs` 的请求统一按 `server/timeout_policy.py` 推算（实测同一调用 20.1s 才由引擎正常返回 `等待出现超时`）。无需更新 APK。
+- **CLI 的 `--timeout-ms` 现在真的生效**（Python 侧，无需更新 APK）。0.4.6 修 R7 时只让 `rest_call` 按 `timeoutMs` 推算超时，但 `a11y_cli.py` 的 `call` 子命令仍直连 `fetch()`，于是 `fetch` 的默认 60s 生效——实测 `--timeout-ms 70000` 在 60.6s 被自己掐断。改为统一走 `call_tool()` 后实测 70.5s。
+- 补四条守卫测试：任何调用方绕过 `call_tool` 直连 `fetch(tool.*)`、或客户端退回写死超时，都会变红（已用变异验证过——把代码改回去，测试确实失败）。
+
 ### 决策
 
 - 明确**不提供 TLS**：项目定位是局域网本地自用的调试工具，证书与信任链的上手成本高于收益；跨不可信网络请自套 `ssh -L` / `stunnel`。已提供「仅本机」监听作为收敛手段。
