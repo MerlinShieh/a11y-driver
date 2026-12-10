@@ -8,6 +8,25 @@
 
 - 明确**不提供 TLS**：项目定位是局域网本地自用的调试工具，证书与信任链的上手成本高于收益；跨不可信网络请自套 `ssh -L` / `stunnel`。已提供「仅本机」监听作为收敛手段。
 
+## [0.4.6] - 2026-12-10
+
+三次复核（R7–R9）修复。三条都是「同一件事在多处各写一份」导致的偏差。
+
+### 修复
+
+- **超时口径统一**：新增 `server/timeout_policy.py` 作为唯一超时规则，`hub` / `orchestrator` / `rest_call`（CLI 与 MCP 共用）全部改为转调它。此前编排器写死 30s、CLI/MCP 默认 60s、hub 另有推算，同一个 `timeoutMs=120000` 请求会被上游通道先掐断，调用方只能拿到 `DEVICE_ERROR` 而引擎还在跑。
+- **大响应上限提到 64 MB**：4K 设备的 raw 截图是 RGBA base64（3840×2160×4 约 33 MB，编码后约 44 MB），原先 32 MB 会挡住。
+- **README 版本表同步**：下载表「最新」、升级说明目标版本此前仍停在 0.4.4。
+
+### 变更
+
+- 编排器现在会从 body 与查询串读取 `timeoutMs` 推算上游超时；取不到或非法时按快/慢命令分别给 25s / 60s，并保证不低于引擎侧上限 + 余量。
+- 清理 3 条 Kotlin 编译告警（`Commands.kt` 变量遮蔽、`Engine.waitFor` 未用赋值、`AutoAccessibilityService.kt` 多余安全调用），`compileDebugKotlin` 现为零告警。
+
+### 测试
+
+- 新增 `tests/test_timeout_policy.py`（15 条）。除数值外，重点钉死「单源」：四个入口任一出现第二份超时常量、编排器再出现 `urlopen(req, timeout=30)`、README「最新」版本与 `build.gradle.kts` 不一致，都会让测试变红。
+
 ## [0.4.5] - 2026-12-10
 
 ### 修复
