@@ -6,6 +6,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "server"))
 
 import hub  # noqa: E402
 
+NL = b"\n"  # 反连通道按行分帧
+
 
 def make_link(install_id, model, port=6000):
     """不建真实连接：注册表逻辑只用到 addr / device。"""
@@ -162,6 +164,112 @@ class LineGuardTest(unittest.TestCase):
         self.assertGreaterEqual(hub.MAX_HANDSHAKES, 1)
         self.assertLessEqual(hub.MAX_HANDSHAKES, 64)
 
+    def test_认证后的大响应必须能读出来(self):
+        """二次复核 R1：64 KB 上限曾被误用到所有响应，反连模式下截图直接不可用。"""
+        import json as _json
+        link = hub.Link(self.left, ("127.0.0.1", 7002))
+        payload = _json.dumps({"id": "1", "ok": True, "base64": "A" * (300 * 1024)})
+        self.right.sendall(payload.encode() + b"\n")
+        line = link._readline(5.0, hub.MAX_RESPONSE_BYTES)
+        self.assertGreater(len(line), 64 * 1024)
+        self.assertEqual(300 * 1024, len(_json.loads(line)["base64"]))
+
+    def test_响应上限必须远大于握手上限(self):
+        self.assertGreater(hub.MAX_RESPONSE_BYTES, hub.MAX_LINE_BYTES)
+        self.assertGreaterEqual(hub.MAX_RESPONSE_BYTES, 1024 * 1024)
+
+    def test_握手仍按64KB卡住(self):
+        """放开响应上限不能顺手把握手的防护也放开。"""
+        link = hub.Link(self.left, ("127.0.0.1", 7003))
+        self.right.sendall(b"x" * (80 * 1024))
+        with self.assertRaises(ConnectionError):
+            link._readline(2.0)
+
+
+class LargeResponseTest(unittest.TestCase):
+    """二次复核 R1 的端到端回归：反连通道必须能收下 MB 级的正常响应。
+
+    这里跑的是真实的 `Link` + 读线程 + 响应分发，不只是 `_readline` 本身：
+    R1 当时的表现就是读线程抛 `ConnectionError` 把连接关掉，调用方只能拿到
+    一句"单行消息超过 65536 字节"。
+    """
+
+    def setUp(self):
+        import socket as _socket
+        self.left, self.right = _socket.socketpair()
+        self.link = hub.Link(self.left, ("127.0.0.1", 7100))
+        self.link.device = {"install_id": "e" * 32, "model": "MODEL-E", "sdk": 35}
+        self.link.start_reader()
+
+    def tearDown(self):
+        self.link.closed = True
+        for sock in (self.left, self.right):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def test_反连通道能收下一点五MB的截图响应(self):
+        import json as _json
+        import threading
+
+        blob = "A" * (1500 * 1024)
+
+        def peer():
+            reader = self.right.makefile("rb")
+            request = _json.loads(reader.readline().decode())
+            self.right.sendall(_json.dumps(
+                {"id": request["id"], "ok": True, "base64": blob}).encode() + NL)
+
+        threading.Thread(target=peer, daemon=True).start()
+        result = self.link.call("screenshot", {"format": "png"}, timeout=10.0)
+        self.assertTrue(result.get("ok"))
+        self.assertEqual(len(blob), len(result["base64"]))
+        self.assertFalse(self.link.closed, "大响应不该把连接掐掉")
+
+    def test_大响应之后连接还能继续用(self):
+        import json as _json
+        import threading
+
+        def peer():
+            reader = self.right.makefile("rb")
+            for _ in range(2):
+                request = _json.loads(reader.readline().decode())
+                body = {"id": request["id"], "ok": True, "data": request["cmd"]}
+                if request["cmd"] == "hierarchy":
+                    body["tree"] = "节点" * (200 * 1024)  # 约 1.2 MB 的大节点树
+                self.right.sendall(_json.dumps(body).encode() + NL)
+
+        threading.Thread(target=peer, daemon=True).start()
+        big = self.link.call("hierarchy", timeout=10.0)
+        self.assertTrue(big.get("ok"))
+        small = self.link.call("ping", timeout=10.0)
+        self.assertEqual("ping", small["data"])
+
+
+class CallTimeoutTest(unittest.TestCase):
+    """二次复核 R6：hub 等 60s、引擎能跑 300s，调用方会先超时而引擎还在跑。"""
+
+    def test_带timeoutMs时按它加余量(self):
+        self.assertEqual(25.0, hub.call_timeout("wait", {"timeoutMs": 20000}))
+
+    def test_超长timeoutMs被夹到引擎上限之上(self):
+        self.assertEqual(hub.ENGINE_MAX_TIMEOUT_S + 10.0,
+                         hub.call_timeout("wait", {"timeoutMs": 600000}))
+
+    def test_不传timeoutMs时慢命令与快命令分开(self):
+        self.assertEqual(60.0, hub.call_timeout("shell", {}))
+        self.assertEqual(25.0, hub.call_timeout("ping", {}))
+
+    def test_坏值不会把超时算崩(self):
+        # 坏值按"没传"处理：慢命令回落到 60s，快命令 25s
+        self.assertEqual(60.0, hub.call_timeout("wait", {"timeoutMs": "abc"}))
+        self.assertEqual(60.0, hub.call_timeout("wait", None))
+        self.assertEqual(25.0, hub.call_timeout("ping", {"timeoutMs": None}))
+
+    def test_hub超时上限不低于引擎上限(self):
+        self.assertGreaterEqual(hub.ENGINE_MAX_TIMEOUT_S, 300.0)
+
 
 class EventTest(unittest.TestCase):
     def setUp(self):
@@ -175,6 +283,16 @@ class EventTest(unittest.TestCase):
         types = [item["event"].get("type") for item in hub.EVENTS.recent(20)]
         self.assertIn("device.online", types)
         self.assertIn("device.offline", types)
+
+    def test_未登记连接断开不会刷offline事件(self):
+        """二次复核 R2：未认证的伪造握手不该污染事件流。"""
+        ghost = make_link("7" * 32, "MODEL-7", 6700)
+        before = len(hub.EVENTS.recent(200))
+        hub.unregister(ghost)  # 从未 register
+        after = hub.EVENTS.recent(200)
+        self.assertEqual(before, len(after))
+        self.assertFalse(any(item["event"].get("device", {}).get("install_id") == "7" * 32
+                             for item in after))
 
     def test_事件带install_id(self):
         link = make_link("9" * 32, "MODEL-9", 6900)

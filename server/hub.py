@@ -65,9 +65,38 @@ ROUTES = {
 HEARTBEAT_INTERVAL = 10.0
 HEARTBEAT_TIMEOUT = 30.0
 
-# 反连通道的防护上限（复查报告 S4）：单行最大字节数、同时握手的连接数
+# 反连通道的防护上限（复查报告 S4）：握手单行最大字节数、同时握手的连接数。
+# 注意：这个上限**只用于握手**。认证后的响应里可能有一整张截图的 base64
+# （几百 KB ~ 数 MB）或几千个节点的 JSON，用 64 KB 去卡会把正常响应掐断
+# ——0.4.2 就踩过这个坑（二次复核报告 R1），所以响应侧单独给一个大上限。
 MAX_LINE_BYTES = 64 * 1024
+MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 MAX_HANDSHAKES = 16
+
+# 引擎侧单个操作最长 300s（MAX_OP_TIMEOUT_MS），hub 不能比它先超时，
+# 否则调用方收到 DEVICE_ERROR 时引擎还在跑、worker 被占着（二次复核 R6）。
+ENGINE_MAX_TIMEOUT_S = 300.0
+SLOW_COMMANDS = ("wait", "waitstable", "scroll", "shell")
+SLOW_TIMEOUT_S = 60.0
+FAST_TIMEOUT_S = 25.0
+
+
+def call_timeout(cmd: str, payload: dict) -> float:
+    """按调用方给的 timeoutMs 推算 hub 侧等待时间，再夹到引擎上限之上。
+
+    * 带了 `timeoutMs`：用它 + 5s 余量（网络往返与序列化开销）；
+    * 没带：慢命令 60s、其余 25s，和以前一致；
+    * 上限：引擎最大 300s + 10s，避免调用方拿到"引擎还在跑"的假超时。
+    """
+    wanted = 0.0
+    raw = payload.get("timeoutMs") if isinstance(payload, dict) else None
+    try:
+        wanted = float(raw) / 1000.0
+    except (TypeError, ValueError):
+        wanted = 0.0
+    base = wanted + 5.0 if wanted > 0 else (
+        SLOW_TIMEOUT_S if cmd in SLOW_COMMANDS else FAST_TIMEOUT_S)
+    return min(max(base, FAST_TIMEOUT_S), ENGINE_MAX_TIMEOUT_S + 10.0)
 
 
 class EventHub:
@@ -130,15 +159,22 @@ class Link:
 
     # ---------- 收 ----------
 
-    def _readline(self, timeout: float) -> str:
+    def _readline(self, timeout: float, max_bytes: int | None = None) -> str:
+        """读一行。`max_bytes` 不传时按握手上限（`MAX_LINE_BYTES`）算。
+
+        用 `None` 而不是直接写 `MAX_LINE_BYTES` 作默认值，是为了让上限在调用时
+        才取模块常量——测试里把它临时调小才能真的生效。
+        """
+        if max_bytes is None:
+            max_bytes = MAX_LINE_BYTES
         deadline = time.time() + timeout
         while b"\n" not in self.buf:
             remain = deadline - time.time()
             if remain <= 0:
                 raise TimeoutError("等待手机响应超时")
-            if len(self.buf) > MAX_LINE_BYTES:
+            if len(self.buf) > max_bytes:
                 # 没有换行的超长行：不要一直把内存吃下去（复查报告 S4）
-                raise ConnectionError(f"单行消息超过 {MAX_LINE_BYTES} 字节")
+                raise ConnectionError(f"单行消息超过 {max_bytes} 字节")
             self.sock.settimeout(remain)
             chunk = self.sock.recv(65536)
             if not chunk:
@@ -154,7 +190,8 @@ class Link:
     def _read_loop(self) -> None:
         try:
             while not self.closed:
-                line = self._readline(600.0)
+                # 响应侧用大上限：截图 base64 / 大节点树 / 长 shell 输出都远大于 64 KB
+                line = self._readline(600.0, MAX_RESPONSE_BYTES)
                 if not line.strip():
                     continue
                 obj = json.loads(line)
@@ -338,9 +375,18 @@ def register(link: Link) -> Link | None:
 
 
 def unregister(link: Link) -> None:
+    """注销设备；只有真的移除了一条注册项才发布 offline 事件。
+
+    未认证就断开的连接也会走到这里，无条件发布会让人用伪造握手刷满事件环形缓冲
+    （二次复核 R2）。
+    """
+    removed = False
     with REGISTRY_LOCK:
         if DEVICES.get(link.key) is link:
             del DEVICES[link.key]
+            removed = True
+    if not removed:
+        return
     EVENTS.publish({"type": "device.offline", "device": public_view(link)},
                    {"install_id": link.key})
 
@@ -608,7 +654,7 @@ def make_handler(tokens: set[str]):
                 return
 
             try:
-                timeout = 60.0 if cmd in ("wait", "waitstable", "scroll", "shell") else 25.0
+                timeout = call_timeout(cmd, payload)
                 if cmd in WRITE_COMMANDS:
                     # 同一台设备上的界面操作必须排队，否则两个点击会互相打断
                     with link.write_lock:
