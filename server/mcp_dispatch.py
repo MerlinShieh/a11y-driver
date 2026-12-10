@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import base64
+import itertools
 import json
 import os
 import time
@@ -23,6 +24,9 @@ import tools
 
 #: 内联返回的图像上限：超过就落盘给链接，避免把 MB 级 base64 灌进上下文
 MAX_INLINE_BYTES = 2 * 1024 * 1024
+
+# 截图落盘用的进程内自增序号：time_ns() 在虚拟机上可能重复，不能单独作为唯一性来源
+_SHOT_SEQ = itertools.count()
 
 #: 落到这里（已在 .gitignore）
 SHOT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -203,8 +207,12 @@ def _binary_result(raw: bytes, content_type: str, inline: bool) -> dict:
 
     os.makedirs(SHOT_DIR, exist_ok=True)
     # 同一进程里连拍的同尺寸截图字节数往往相同，只用 pid+长度会互相覆盖；
-    # 用纳秒时间戳保证每次落盘唯一（时间戳仍可排序，便于对齐步骤顺序）。
-    path = os.path.join(SHOT_DIR, f"mcp-{os.getpid()}-{time.time_ns()}-{len(raw)}.png")
+    # 用纳秒时间戳 + 进程内自增序号保证每次落盘唯一（时间戳仍可排序，便于对齐步骤顺序）。
+    # 只靠 time_ns() 不够：虚拟机里 QPC 精度可能只有毫秒级，连续两次调用会拿到同一个值。
+    path = os.path.join(
+        SHOT_DIR,
+        f"mcp-{os.getpid()}-{time.time_ns()}-{next(_SHOT_SEQ)}-{len(raw)}.png",
+    )
     with open(path, "wb") as handle:
         handle.write(raw)
 
