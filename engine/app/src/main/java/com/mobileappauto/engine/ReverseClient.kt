@@ -36,6 +36,9 @@ class ReverseClient(
     private var thread: Thread? = null
     private val workers = Executors.newFixedThreadPool(4)
 
+    /** 不走线程池的控制命令：必须随时可达，不能被长任务堵在队列里 */
+    private val INLINE_CMDS = setOf("cancel", "ops", "ping")
+
     /** 事件单独一个线程：无障碍回调在主线程，直接写 Socket 会抛 NetworkOnMainThreadException */
     private val eventWorker = Executors.newSingleThreadExecutor()
     private val writeLock = Any()
@@ -152,21 +155,42 @@ class ReverseClient(
             return
         }
 
-        workers.submit {
-            if (gen != generation || !running) return@submit
-            val result = try {
+        // 控制类命令内联执行：线程池被长任务（wait/scroll/shell）占满时，
+        // 若 cancel 也进池排队，就永远打断不了正在跑的任务（复查报告 F3）
+        val result = if (cmd in INLINE_CMDS) {
+            try {
                 Commands.exec(cmd, payload)
             } catch (t: Throwable) {
                 JSONObject().put("ok", false).put("error", t.toString())
             }
-            result.put("id", id)
-            synchronized(writeLock) {
-                if (gen == generation && running) {
-                    try {
-                        sendLine(writer, result)
-                    } catch (t: Throwable) {
-                        // 连接已断，交给外层重连
+        } else {
+            workers.submit {
+                if (gen != generation || !running) return@submit
+                val inner = try {
+                    Commands.exec(cmd, payload)
+                } catch (t: Throwable) {
+                    JSONObject().put("ok", false).put("error", t.toString())
+                }
+                inner.put("id", id)
+                synchronized(writeLock) {
+                    if (gen == generation && running) {
+                        try {
+                            sendLine(writer, inner)
+                        } catch (t: Throwable) {
+                            // 连接已断，交给外层重连
+                        }
                     }
+                }
+            }
+            return
+        }
+        result.put("id", id)
+        synchronized(writeLock) {
+            if (gen == generation && running) {
+                try {
+                    sendLine(writer, result)
+                } catch (t: Throwable) {
+                    // 连接已断，交给外层重连
                 }
             }
         }

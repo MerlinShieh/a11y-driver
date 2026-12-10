@@ -16,6 +16,9 @@ object Commands {
 
     private val NO_A11Y_REQUIRED = setOf("ping", "device", "capabilities", "shell", "cancel", "ops")
 
+    /** 单条命令的最长执行时间上限（5 分钟）：超过这个值的 timeoutMs 一律按上限处理 */
+    const val MAX_OP_TIMEOUT_MS = 300_000L
+
     fun exec(cmd: String, p: JSONObject): JSONObject {
         // 只记命令名与参数键，不记参数值：text 里可能是账号、验证码这类内容
         if (Logx.verbose) {
@@ -62,7 +65,7 @@ object Commands {
                 "find" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
                     selectorError(selector)?.let { return@withOp it }
-                    val node = Engine.find(selector, p.optLong("timeoutMs", 0L), opId)
+                    val node = Engine.find(selector, timeoutOf(p, 0L), opId)
                     if (node == null) {
                         JSONObject().put("ok", false).put(
                             "error",
@@ -77,7 +80,7 @@ object Commands {
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
                     selectorError(selector)?.let { return@withOp it }
                     val limit = p.optInt("limit", 200)
-                    val nodes = Engine.findAll(selector, p.optLong("timeoutMs", 0L), limit, opId)
+                    val nodes = Engine.findAll(selector, timeoutOf(p, 0L), limit, opId)
                     val arr = JSONArray()
                     nodes.forEach { arr.put(Engine.summary(it)) }
                     JSONObject().put("ok", true).put("count", nodes.size).put("nodes", arr)
@@ -88,7 +91,7 @@ object Commands {
                     selectorError(selector)?.let { return@withOp it }
                     val state = p.optString("state", "appear")
                     val wantPresent = state != "gone"
-                    val r = Engine.waitFor(selector, wantPresent, p.optLong("timeoutMs", 10_000L), opId)
+                    val r = Engine.waitFor(selector, wantPresent, timeoutOf(p, 10_000L), opId)
                     JSONObject()
                         .put("ok", r.ok)
                         .put("state", if (r.ok) state else (r.error ?: "timeout").lowercase())
@@ -98,7 +101,7 @@ object Commands {
 
                 "waitstable" -> withOp(p) { opId ->
                     val r = Engine.waitStable(
-                        p.optLong("timeoutMs", 5000L),
+                        timeoutOf(p, 5000L),
                         p.optLong("quietMs", 300L),
                         opId
                     )
@@ -115,7 +118,7 @@ object Commands {
                         selector,
                         p.optBoolean("down", true),
                         p.optInt("maxSwipes", 8),
-                        p.optLong("timeoutMs", 2000L),
+                        timeoutOf(p, 2000L),
                         opId
                     )
                     if (r.node == null) {
@@ -138,14 +141,14 @@ object Commands {
                     if (selector != null) selectorError(selector)?.let { return@withOp it }
                     val x = if (p.has("x")) p.getInt("x") else null
                     val y = if (p.has("y")) p.getInt("y") else null
-                    val timeout = p.optLong("timeoutMs", 3000L)
+                    val timeout = timeoutOf(p, 3000L)
                     retrying(p) { Engine.click(selector, x, y, timeout, opId) }
                 }
 
                 "longclick" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
                     selectorError(selector)?.let { return@withOp it }
-                    val timeout = p.optLong("timeoutMs", 3000L)
+                    val timeout = timeoutOf(p, 3000L)
                     retrying(p) { Engine.longClick(selector, timeout, opId) }
                 }
 
@@ -153,7 +156,7 @@ object Commands {
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
                     selectorError(selector)?.let { return@withOp it }
                     val text = p.optString("text", "")
-                    val timeout = p.optLong("timeoutMs", 3000L)
+                    val timeout = timeoutOf(p, 3000L)
                     retrying(p) { Engine.setText(selector, text, timeout, opId) }
                 }
 
@@ -234,7 +237,7 @@ object Commands {
                         if (selector.isEmpty()) {
                             return JSONObject().put("ok", false).put("error", "BAD_ARGS")
                         }
-                        node = Engine.find(selector, p.optLong("timeoutMs", 3000L))
+                        node = Engine.find(selector, timeoutOf(p, 3000L))
                         if (node == null) {
                             return JSONObject().put("ok", false).put("error", "NODE_NOT_FOUND")
                         }
@@ -285,7 +288,7 @@ object Commands {
                         JSONObject().put("ok", false).put("error", "EMPTY_CMD")
                     } else {
                         val result = com.mobileappauto.engine.shell.ShellManager
-                            .exec(cmd, p.optLong("timeoutMs", 30_000L))
+                            .exec(cmd, timeoutOf(p, 30_000L))
                         val out = result.toJson()
                         // 失败时要给出错误码，否则上层只能看到 ok=false + 空 error（会显示 UNKNOWN）
                         if (!result.ok) {
@@ -351,6 +354,17 @@ object Commands {
             .put("error", "BAD_ARGS")
             .put("field", selector.invalidRegex)
             .put("message", "选择器正则非法：${selector.invalidRegex}")
+
+    /**
+     * 读 timeoutMs 并夹到 [0, MAX_OP_TIMEOUT_MS]。
+     * 不设上限时调用方（或脚本 bug）传个 10 分钟，会把线程池里的线程长期占住，
+     * 后续命令（包括 cancel 之外的普通命令）只能排队——见复查报告 F3。
+     */
+    private fun timeoutOf(p: JSONObject, default: Long): Long {
+        val raw = p.optLong("timeoutMs", default)
+        if (raw <= 0L) return default // 0/负数按"未指定"处理，别变成立即超时
+        return raw.coerceAtMost(MAX_OP_TIMEOUT_MS)
+    }
 
     /** 在重试策略下执行一个动作 */
     private fun retrying(p: JSONObject, block: () -> OpResult): JSONObject {
