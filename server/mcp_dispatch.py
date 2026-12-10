@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import urllib.error
 
 import mcp_protocol as proto
 import rest_call
@@ -132,8 +133,21 @@ def _call_tool(params: dict, ctx: Context) -> dict:
 
     try:
         status, content_type, raw = rest_call.call_tool(tool, payload, ctx.base_url, ctx.token)
+    except urllib.error.HTTPError as exc:
+        # 4xx/5xx 是引擎或 hub 的**结构化答复**（设备离线、鉴权失败…），
+        # 不能归成「连不上引擎」，否则模型分不清该重试还是该换设备
+        body = exc.read() or b""
+        ctype = (exc.headers.get("Content-Type", "") if exc.headers else "") or ""
+        if "json" in ctype.lower() or body.startswith(b"{"):
+            return _json_result(body, exc.code)
+        return proto.envelope({
+            "content": [{"type": "text",
+                         "text": f"引擎返回 HTTP {exc.code}：{body[:200].decode(errors='replace')}"}],
+            "structuredContent": {"code": f"HTTP_{exc.code}", "message": exc.reason},
+            "isError": True,
+        })
     except Exception as exc:
-        # 引擎不可达属于「工具执行失败」，模型可以据此重试或改用别的工具
+        # 只剩真正的连接层异常（拒绝连接、DNS、超时）
         return proto.envelope({
             "content": [{"type": "text", "text": f"无法连接到设备引擎：{exc}"}],
             "structuredContent": {"code": "ENGINE_UNREACHABLE", "message": str(exc)},
