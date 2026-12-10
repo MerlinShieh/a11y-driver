@@ -39,6 +39,10 @@ ALLOW_PATTERNS = [
 ]
 ALLOW_RE = re.compile("|".join(ALLOW_PATTERNS))
 
+# 行内豁免：文档里要引用"出问题的写法"、测试里要构造命中样本时用，
+# 必须显式写 desensitize:ignore，且统计数量打印出来（不静默）。
+SUPPRESS_RE = re.compile(r"desensitize:\s*ignore", re.IGNORECASE)
+
 
 class Rule:
     def __init__(self, name: str, level: str, pattern: str, hint: str):
@@ -78,6 +82,10 @@ RULES = [
     Rule("日志打印令牌", "BLOCK",
          r"(?:log\.\w+|logger\.\w+|print)\([^\n]*\{[^}\n]*\b(?:token|secret|password|passwd)\b[^}\n]*\}",
          "改成 mask_token(...) 或只打印「已设置」"),
+    # PowerShell 侧同一个坑：`Line "设备内令牌" $token` 会把令牌原样打到终端
+    Rule("PowerShell 打印令牌", "BLOCK",
+         r"(?:Write-Host|Write-Output|Line)\b[^\n]*(?<!Mask )\$(?:\w*:)?\w*(?i:token|secret|password|passwd)\w*",
+         "改成 Mask $变量 或只打印「已设置」"),
 ]
 
 
@@ -95,11 +103,15 @@ def iter_files(root: str):
 def scan(root: str):
     findings = []
     counted = 0
+    suppressed = 0
     for path in iter_files(root):
         counted += 1
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as f:
                 for lineno, line in enumerate(f, 1):
+                    if SUPPRESS_RE.search(line):
+                        suppressed += 1
+                        continue
                     for rule in RULES:
                         for hit in rule.find(line):
                             findings.append({
@@ -112,7 +124,7 @@ def scan(root: str):
                             })
         except OSError:
             continue
-    return counted, findings
+    return counted, findings, suppressed
 
 
 def main() -> int:
@@ -130,13 +142,14 @@ def main() -> int:
     args = ap.parse_args()
 
     root = os.path.abspath(args.root)
-    counted, findings = scan(root)
+    counted, findings, suppressed = scan(root)
 
     block = sum(1 for f in findings if f["level"] == "BLOCK")
     warn = sum(1 for f in findings if f["level"] == "WARN")
 
     if not findings:
-        print(f"✅ 脱敏检查通过：扫描 {counted} 个文件，未发现敏感信息。")
+        extra = f"，内联豁免 {suppressed} 行" if suppressed else ""
+        print(f"✅ 脱敏检查通过：扫描 {counted} 个文件，未发现敏感信息{extra}。")
         return 0
 
     if not args.quiet:
@@ -146,7 +159,7 @@ def main() -> int:
             print(f"{f['level']:<6}{f['rule']:<26}{f['file']:<38}{f['line']:>5}  {f['hit'][:40]}")
         print("-" * 100)
 
-    print(f"扫描 {counted} 个文件：BLOCK {block} 处，WARN {warn} 处")
+    print(f"扫描 {counted} 个文件：BLOCK {block} 处，WARN {warn} 处，内联豁免 {suppressed} 行")
 
     failed = block > 0 or (args.fail_on == "warn" and warn > 0)
     if failed:

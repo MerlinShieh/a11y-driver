@@ -51,12 +51,17 @@ object Commands {
                 }
 
                 "hierarchy" -> {
-                    val tree = NodeDump.dump()
+                    val tree = NodeDump.dump(
+                        maxDepth = p.optInt("maxDepth", 64),
+                        maxNodes = p.optInt("maxNodes", 4000),
+                        includeInvisible = p.optBoolean("includeInvisible", false)
+                    )
                     JSONObject().put("ok", !tree.has("error")).put("data", tree)
                 }
 
                 "find" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
+                    selectorError(selector)?.let { return@withOp it }
                     val node = Engine.find(selector, p.optLong("timeoutMs", 0L), opId)
                     if (node == null) {
                         JSONObject().put("ok", false).put(
@@ -70,6 +75,7 @@ object Commands {
 
                 "findall" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
+                    selectorError(selector)?.let { return@withOp it }
                     val limit = p.optInt("limit", 200)
                     val nodes = Engine.findAll(selector, p.optLong("timeoutMs", 0L), limit, opId)
                     val arr = JSONArray()
@@ -79,6 +85,7 @@ object Commands {
 
                 "wait" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
+                    selectorError(selector)?.let { return@withOp it }
                     val state = p.optString("state", "appear")
                     val wantPresent = state != "gone"
                     val r = Engine.waitFor(selector, wantPresent, p.optLong("timeoutMs", 10_000L), opId)
@@ -103,6 +110,7 @@ object Commands {
 
                 "scroll" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
+                    selectorError(selector)?.let { return@withOp it }
                     val r = Engine.scrollIntoView(
                         selector,
                         p.optBoolean("down", true),
@@ -127,6 +135,7 @@ object Commands {
 
                 "click" -> withOp(p) { opId ->
                     val selector = p.optJSONObject("selector")?.let { Selector.fromJson(it) }
+                    if (selector != null) selectorError(selector)?.let { return@withOp it }
                     val x = if (p.has("x")) p.getInt("x") else null
                     val y = if (p.has("y")) p.getInt("y") else null
                     val timeout = p.optLong("timeoutMs", 3000L)
@@ -135,12 +144,14 @@ object Commands {
 
                 "longclick" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
+                    selectorError(selector)?.let { return@withOp it }
                     val timeout = p.optLong("timeoutMs", 3000L)
                     retrying(p) { Engine.longClick(selector, timeout, opId) }
                 }
 
                 "input" -> withOp(p) { opId ->
                     val selector = Selector.fromJson(p.optJSONObject("selector") ?: JSONObject())
+                    selectorError(selector)?.let { return@withOp it }
                     val text = p.optString("text", "")
                     val timeout = p.optLong("timeoutMs", 3000L)
                     retrying(p) { Engine.setText(selector, text, timeout, opId) }
@@ -213,6 +224,7 @@ object Commands {
 
                 "screenshot" -> {
                     val selector = p.optJSONObject("selector")?.let { Selector.fromJson(it) }
+                    if (selector != null) selectorError(selector)?.let { return it }
                     val padding = p.optInt("padding", 0)
                     val raw = p.optString("format", "png") == "raw"
 
@@ -272,9 +284,17 @@ object Commands {
                     if (cmd.isBlank()) {
                         JSONObject().put("ok", false).put("error", "EMPTY_CMD")
                     } else {
-                        com.mobileappauto.engine.shell.ShellManager
+                        val result = com.mobileappauto.engine.shell.ShellManager
                             .exec(cmd, p.optLong("timeoutMs", 30_000L))
-                            .toJson()
+                        val out = result.toJson()
+                        // 失败时要给出错误码，否则上层只能看到 ok=false + 空 error（会显示 UNKNOWN）
+                        if (!result.ok) {
+                            out.put(
+                                "error",
+                                if (result.kind == "none") "SHELL_UNAVAILABLE" else "SHELL_FAILED"
+                            )
+                        }
+                        out
                     }
                 }
 
@@ -317,6 +337,20 @@ object Commands {
             OpRegistry.end(opId)
         }
     }
+
+    /**
+     * 非法正则的选择器直接拒绝（BAD_ARGS）。
+     *
+     * 不能"跳过这个条件"：`textMatches="["` 退化成匹配全部节点后，click 会点到
+     * 界面上第一个可点控件，属于危险静默错误。返回 null 表示选择器可用。
+     */
+    private fun selectorError(selector: Selector): JSONObject? =
+        if (selector.isValid()) null
+        else JSONObject()
+            .put("ok", false)
+            .put("error", "BAD_ARGS")
+            .put("field", selector.invalidRegex)
+            .put("message", "选择器正则非法：${selector.invalidRegex}")
 
     /** 在重试策略下执行一个动作 */
     private fun retrying(p: JSONObject, block: () -> OpResult): JSONObject {
@@ -381,7 +415,8 @@ object Commands {
         return out
     }
 
-    fun decodeScreenshot(result: JSONObject): ByteArray? {        if (!result.optBoolean("ok")) return null
+    fun decodeScreenshot(result: JSONObject): ByteArray? {
+        if (!result.optBoolean("ok")) return null
         val b64 = result.optString("base64", "")
         if (b64.isEmpty()) return null
         return try {

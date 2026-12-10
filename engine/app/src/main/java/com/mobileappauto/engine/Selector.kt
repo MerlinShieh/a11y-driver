@@ -42,13 +42,27 @@ data class Selector(
     val index: Int? = null,
     val visibleOnly: Boolean = true
 ) {
+    /**
+     * 第一个编译失败的正则字段名，null 表示全部合法。
+     *
+     * 早期实现是「编译失败就当没写这个条件」，结果是 `textMatches="["` 这种笔误
+     * 反而命中界面上的**每一个**节点——自动化里等于随机点控件。所以非法正则必须
+     * 作为参数错误显式拦住，由 Commands 回 `BAD_ARGS`。
+     */
+    val invalidRegex: String? = firstInvalidRegex()
+
     private val reText = textMatches?.let { safeRegex(it) }
     private val reDesc = descMatches?.let { safeRegex(it) }
     private val reId = idMatches?.let { safeRegex(it) }
     private val reClass = classNameMatches?.let { safeRegex(it) }
 
+    /** 选择器本身是否可执行（正则全部能编译） */
+    fun isValid(): Boolean = invalidRegex == null
+
     /** 纯逻辑匹配，可单测 */
     fun matchesValues(v: NodeValues): Boolean {
+        // 非法正则一律不匹配，绝不退化成"匹配全部"
+        if (invalidRegex != null) return false
         if (visibleOnly && !v.visible) return false
 
         if (text != null && v.text != text) return false
@@ -86,8 +100,27 @@ data class Selector(
             packageName == null && clickable == null && enabled == null && checked == null &&
             selected == null && focused == null && scrollable == null && editable == null
 
+    private fun firstInvalidRegex(): String? =
+        firstInvalidRegexOf(textMatches, descMatches, idMatches, classNameMatches)
+
     companion object {
         private fun safeRegex(p: String): Regex? = runCatching { Regex(p) }.getOrNull()
+
+        /** 供 `invalidRegex` 初始化：只看四个正文字段，返回第一个写错的字段名 */
+        private fun firstInvalidRegexOf(
+            textMatches: String?,
+            descMatches: String?,
+            idMatches: String?,
+            classNameMatches: String?
+        ): String? {
+            val candidates = listOf(
+                "textMatches" to textMatches,
+                "descMatches" to descMatches,
+                "idMatches" to idMatches,
+                "classNameMatches" to classNameMatches
+            )
+            return candidates.firstOrNull { (_, v) -> v != null && safeRegex(v) == null }?.first
+        }
 
         fun snapshot(node: AccessibilityNodeInfo): NodeValues = NodeValues(
             text = node.text?.toString() ?: "",

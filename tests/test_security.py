@@ -49,7 +49,7 @@ class NoTokenInLogTest(unittest.TestCase):
             path = os.path.join(ROOT, folder)
             if not os.path.isdir(path):
                 continue
-            _, hits = desensitize.scan(path)
+            _, hits, _ = desensitize.scan(path)
             findings += [f for f in hits if f["rule"] == "日志打印令牌"]
         self.assertEqual([], findings, f"这些地方在打印令牌：{findings}")
 

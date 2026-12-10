@@ -27,7 +27,8 @@ SHOT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
                         "reports", "shots")
 
 #: MCP 层自用、不透传给引擎的参数
-LOCAL_ONLY = {"inline"}
+#: 与 tools.LOCAL_ONLY 同源，避免两处各写一份
+LOCAL_ONLY = set(tools.LOCAL_ONLY)
 
 
 class Context:
@@ -126,6 +127,8 @@ def _call_tool(params: dict, ctx: Context) -> dict:
 
     local = {key: arguments[key] for key in list(arguments) if key in LOCAL_ONLY}
     payload = {key: value for key, value in arguments.items() if key not in LOCAL_ONLY}
+    # 工具层参数 → 引擎 body（映射定义在 tools.py，CLI 与 MCP 共用）
+    payload = tool.payload_for(payload)
 
     try:
         status, content_type, raw = rest_call.call_tool(tool, payload, ctx.base_url, ctx.token)

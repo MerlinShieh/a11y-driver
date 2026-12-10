@@ -235,6 +235,9 @@ def cmd_call(rest: list[str], base: str, token: str, as_json: bool,
         print(f"参数错误：{exc}", file=sys.stderr)
         return EXIT_BAD_ARGS
 
+    # 工具层参数 → 引擎 body（映射定义在 tools.py，CLI 与 MCP 共用）
+    payload = tool.payload_for(payload)
+
     try:
         _, content_type, raw = fetch(tool.method, base + tool.path, token, payload or None)
     except urllib.error.HTTPError as exc:

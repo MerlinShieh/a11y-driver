@@ -1,6 +1,7 @@
 package com.mobileappauto.engine
 
 import fi.iki.elonen.NanoHTTPD
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 
@@ -35,7 +36,7 @@ class ApiServer(port: Int, private val token: String) : NanoHTTPD(port) {
 
     private fun route(session: IHTTPSession, uri: String, method: String): Response {
         if (uri == "/v1/screenshot") {
-            val payload = if (method == "POST") body(session) else JSONObject()
+            val payload = payloadOf(session, method)
             val result = Commands.exec("screenshot", payload)
 
             // raw 格式是 JSON（含宽高与 RGBA），png 走二进制
@@ -87,10 +88,46 @@ class ApiServer(port: Int, private val token: String) : NanoHTTPD(port) {
             )
         }
 
-        val payload = if (method == "POST") body(session) else JSONObject()
+        val payload = payloadOf(session, method)
         val result = Commands.exec(cmd, payload)
         val status = if (result.optBoolean("ok")) Response.Status.OK else Response.Status.OK
         return json(status, result)
+    }
+
+    /**
+     * 组装命令参数：POST 读 body，其余读查询串，两者合并（body 优先）。
+     *
+     * 早期实现里 GET 一律给空 payload，于是 `?format=raw`、`?maxDepth=8`、
+     * `?state=gone` 这类参数被静默丢弃 —— 文档写着支持、实际永远走默认值。
+     * 现在两种方法都把查询串并进 payload。
+     */
+    private fun payloadOf(session: IHTTPSession, method: String): JSONObject {
+        val payload = if (method == "POST") body(session) else JSONObject()
+        val params = try {
+            session.parameters
+        } catch (t: Throwable) {
+            null
+        }
+        params?.forEach { (key, values) ->
+            if (!payload.has(key)) {
+                val raw = values?.firstOrNull()
+                if (raw != null) putCoerced(payload, key, raw)
+            }
+        }
+        return payload
+    }
+
+    /** 查询串里一切都是字符串，按字面量还原类型，否则 optInt/optBoolean 取不到 */
+    private fun putCoerced(target: JSONObject, key: String, raw: String) {
+        val v = raw.trim()
+        when {
+            v.isEmpty() -> return
+            v == "true" || v == "false" -> target.put(key, v.toBoolean())
+            INT_LITERAL.matches(v) -> target.put(key, v.toInt())
+            v.startsWith("{") -> runCatching { target.put(key, JSONObject(v)) }
+            v.startsWith("[") -> runCatching { target.put(key, JSONArray(v)) }
+            else -> target.put(key, raw)
+        }
     }
 
     private fun body(session: IHTTPSession): JSONObject {
@@ -106,4 +143,8 @@ class ApiServer(port: Int, private val token: String) : NanoHTTPD(port) {
 
     private fun json(status: Response.Status, obj: JSONObject): Response =
         newFixedLengthResponse(status, "application/json; charset=utf-8", obj.toString())
+
+    private companion object {
+        val INT_LITERAL = Regex("-?\\d{1,9}")
+    }
 }

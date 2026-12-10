@@ -6,6 +6,22 @@
 
 （暂无）
 
+## [0.4.1] - 2026-12-10
+
+> **这一版只修 0.4.0 的对外契约问题，不改协议语义。** 升级建议：0.4.0 用户覆盖安装即可（证书指纹一致）。
+
+### 修复
+- **拖拽 / 双指缩放 / shell 在工具层根本发不出去**：`tools.py` 的 `build` 函数只填充了请求体，而 `a11y_cli.py` 与 `mcp_dispatch.py` 发的是原始参数 → 引擎收到的是扁平 `fromX/fromY`、`startGap/endGap`、`command`，分别回 `BAD_ARGS` 与 `EMPTY_CMD`。现在工具层统一产出 `payload_for(arguments)`，两个入口都改用它。
+- **截图工具声明与实际能力不符**：`android_screenshot` 原为 `GET` 且只暴露 `padding`，节点裁剪与原始像素无法使用。改为 `POST` 并补齐 `selector` / `padding` / `format` / `timeoutMs`。
+- **引擎丢掉 GET 查询串**：`ApiServer` 只从 POST body 取参数，`?maxDepth=0` 之类一律失效。新增 `payloadOf()`，body 与 query 合并、body 优先。
+- **非法正则会静默变成"匹配一切"**：`Selector.matchesValues` 里 `Regex(...)` 抛异常被吞，`textMatches: "猎物*("` 这种会匹配所有节点，`click` 可能点到任意按钮。现在选择器校验正则，非法时返回 `BAD_ARGS` + `field`，绝不匹配任何节点。
+- **`maxDepth: 0` 的实际语义与文档相反**：文档说"不限制"，实现里 `depth < maxDepth` 让 0 变成"只导出根节点"。现在 0 表示不限制，并新增 `truncated` 字段回报是否被上限截断。
+
+### 变更
+- `check-state.ps1` 不再明文打印设备令牌，改为首尾各 2 位的脱敏形式
+- 脱敏扫描新增规则：PowerShell 直接打印令牌视同泄露，直接 BLOCK
+- 新增契约测试（`tests/test_tool_contract.py`）：工具 schema ↔ 引擎字段名逐条比对，同时静态校验引擎侧关键写法，防止两侧再次漂移
+
 ## [0.4.0] - 2026-12-09
 
 > **验证范围：仅 Android 模拟器（Android 15 / Android 12），未在真机验证。**

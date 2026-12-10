@@ -106,6 +106,19 @@ paths:
   /v1/hierarchy:
     get:
       summary: 当前界面节点树
+      parameters:
+        - name: maxDepth
+          in: query
+          schema: {type: integer, default: 64}
+          description: 最大深度，0 表示不限制
+        - name: maxNodes
+          in: query
+          schema: {type: integer, default: 4000}
+          description: 最多导出多少个节点，0 表示不限制
+        - name: includeInvisible
+          in: query
+          schema: {type: boolean, default: false}
+          description: 是否包含不可见节点
       responses:
         '200':
           description: OK
@@ -437,11 +450,30 @@ paths:
                   package: {type: string}
 
   /v1/screenshot:
-    get:
-      summary: 截图
+    post:
+      summary: 整屏或区域截图
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                selector:
+                  $ref: '#/components/schemas/Selector'
+                padding:
+                  type: integer
+                  default: 0
+                  description: 在节点边界外扩的像素
+                format:
+                  type: string
+                  enum: [png, raw]
+                  default: png
+                timeoutMs:
+                  type: integer
+                  default: 3000
       responses:
         '200':
-          description: PNG 或错误 JSON
+          description: PNG 字节；format=raw 时为 JSON（含 base64 的 RGBA）
           content:
             image/png:
               schema: {type: string, format: binary}

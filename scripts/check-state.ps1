@@ -1,4 +1,4 @@
-# 一条命令看清「引擎为什么没跑起来」
+﻿# 一条命令看清「引擎为什么没跑起来」
 # 用法: powershell -File scripts/check-state.ps1 [-Token <令牌>]
 param(
     [string]$Token = "",
@@ -15,6 +15,14 @@ if (-not (Test-Path $adb) -and -not (Get-Command $adb -ErrorAction SilentlyConti
 }
 $pkg = 'com.mobileappauto.engine'
 $svc = "$pkg/$pkg.AutoAccessibilityService"
+
+function Mask($value) {
+    # 令牌绝不整串打到终端：诊断输出最容易被贴进 issue / 聊天
+    # 只露首尾各 2 位，够核对「两台设备是不是同一个令牌」
+    if (-not $value) { return '读不到' }
+    if ($value.Length -le 4) { return "****（$($value.Length) 位）" }
+    "{0}…{1}（{2} 位）" -f $value.Substring(0, 2), $value.Substring($value.Length - 2), $value.Length
+}
 
 function Line($label, $value, $state = '') {
     $icon = switch ($state) { 'ok' { '✅' } 'warn' { '🟡' } 'bad' { '❌' } default { '  ' } }
@@ -58,7 +66,7 @@ if ($pid_) {
     $m = [regex]::Match("$prefs", '<string name="token">([^<]+)</string>')
     if ($m.Success) { $realToken = $m.Groups[1].Value }
 }
-Line "设备内令牌" $(if ($realToken) { $realToken } else { '读不到' })
+Line "设备内令牌（已脱敏）" (Mask $realToken)
 
 if ($Token) {
     $same = $Token -eq $realToken

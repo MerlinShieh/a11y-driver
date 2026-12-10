@@ -11,20 +11,30 @@ import org.json.JSONObject
  */
 object NodeDump {
 
+    /** 遍历状态：已导出节点数 + 是否因深度/数量上限被截断。 */
+    private class DumpState {
+        var count = 0
+        var truncated = false
+    }
+
     fun dump(maxDepth: Int = 64, maxNodes: Int = 4000, includeInvisible: Boolean = false): JSONObject {
         val svc = AutoAccessibilityService.instance
             ?: return JSONObject().put("error", "ACCESSIBILITY_NOT_READY")
         val root = svc.appRoot()
             ?: return JSONObject().put("error", "NO_WINDOW")
 
-        val counter = intArrayOf(0)
-        val tree = toJson(root, 0, maxDepth, counter, maxNodes, includeInvisible)
+        // maxDepth / maxNodes <= 0 表示不限制（早期实现把 0 当成"只导出根节点"）
+        val depthLimit = if (maxDepth <= 0) Int.MAX_VALUE else maxDepth
+        val nodeLimit = if (maxNodes <= 0) Int.MAX_VALUE else maxNodes
+        val state = DumpState()
+        val tree = toJson(root, 0, depthLimit, state, nodeLimit, includeInvisible)
 
         return JSONObject()
             .put("ok", true)
             .put("package", root.packageName?.toString() ?: AutoAccessibilityService.currentPackage)
             .put("timestamp", System.currentTimeMillis())
-            .put("nodeCount", counter[0])
+            .put("nodeCount", state.count)
+            .put("truncated", state.truncated)
             .put("root", tree)
     }
 
@@ -32,11 +42,11 @@ object NodeDump {
         node: AccessibilityNodeInfo,
         depth: Int,
         maxDepth: Int,
-        counter: IntArray,
+        state: DumpState,
         maxNodes: Int,
         includeInvisible: Boolean
     ): JSONObject {
-        counter[0]++
+        state.count++
 
         val rect = Rect()
         node.getBoundsInScreen(rect)
@@ -62,20 +72,30 @@ object NodeDump {
         o.put("visible", node.isVisibleToUser)
         o.put("depth", depth)
 
-        if (depth < maxDepth && counter[0] < maxNodes) {
-            val children = JSONArray()
-            for (i in 0 until node.childCount) {
-                if (counter[0] >= maxNodes) break
-                val child = try {
-                    node.getChild(i)
-                } catch (t: Throwable) {
-                    null
-                } ?: continue
-                if (!includeInvisible && !child.isVisibleToUser) continue
-                children.put(toJson(child, depth + 1, maxDepth, counter, maxNodes, includeInvisible))
-            }
-            if (children.length() > 0) o.put("children", children)
+        if (depth >= maxDepth) {
+            if (node.childCount > 0) state.truncated = true
+            return o
         }
+        if (state.count >= maxNodes) {
+            state.truncated = true
+            return o
+        }
+
+        val children = JSONArray()
+        for (i in 0 until node.childCount) {
+            if (state.count >= maxNodes) {
+                state.truncated = true
+                break
+            }
+            val child = try {
+                node.getChild(i)
+            } catch (t: Throwable) {
+                null
+            } ?: continue
+            if (!includeInvisible && !child.isVisibleToUser) continue
+            children.put(toJson(child, depth + 1, maxDepth, state, maxNodes, includeInvisible))
+        }
+        if (children.length() > 0) o.put("children", children)
 
         return o
     }

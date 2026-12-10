@@ -1,6 +1,8 @@
 package com.mobileappauto.engine
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -86,6 +88,44 @@ class SelectorTest {
     fun `index 不参与匹配`() {
         // index 只在结果列表中取第 N 个，不影响单节点是否命中
         assertTrue(Selector(textContains = "互联网", index = 3).matchesValues(node))
+    }
+
+    @Test
+    fun `非法正则被标记出来`() {
+        // 早期实现：编译失败 = 跳过该条件 = 命中全部节点（审计 F2）
+        val sel = Selector(textMatches = "[")
+        assertFalse(sel.isValid())
+        assertEquals("textMatches", sel.invalidRegex)
+    }
+
+    @Test
+    fun `非法正则绝不匹配任何节点`() {
+        val broken = Selector(textMatches = "[")
+        assertFalse(broken.matchesValues(node))
+        // 即便文本恰好包含未闭合的方括号也不该命中
+        assertFalse(broken.matchesValues(node.copy(text = "[")))
+    }
+
+    @Test
+    fun `四个正则字段都会校验`() {
+        assertEquals("textMatches", Selector(textMatches = "(").invalidRegex)
+        assertEquals("descMatches", Selector(descMatches = "(").invalidRegex)
+        assertEquals("idMatches", Selector(idMatches = "(").invalidRegex)
+        assertEquals("classNameMatches", Selector(classNameMatches = "(").invalidRegex)
+    }
+
+    @Test
+    fun `合法正则不误报`() {
+        assertNull(Selector(textMatches = "^网络.*$", descMatches = ".*设置.*").invalidRegex)
+        assertTrue(Selector(textMatches = "^网络.*$").isValid())
+    }
+
+    @Test
+    fun `非法正则优先于其它条件`() {
+        // 只要有一个正则坏了，整个选择器就是非法的，不能拿别的条件凑合匹配
+        val sel = Selector(text = "网络和互联网", textMatches = "[")
+        assertFalse(sel.isValid())
+        assertFalse(sel.matchesValues(node))
     }
 
     @Test

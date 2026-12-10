@@ -54,7 +54,8 @@ SELECTOR = _obj(
         "desc": strp("精确 contentDescription"),
         "descContains": strp("描述包含"),
         "id": strp("viewIdResourceName"),
-        "className": strp("类名正则"),
+        "className": strp("完整类名（精确匹配，正则请用 classNameMatches）"),
+        "classNameMatches": strp("类名正则"),
         "clickable": boolp("是否可点击"),
         "enabled": boolp("是否启用"),
         "scrollable": boolp("是否可滚动"),
@@ -73,7 +74,7 @@ class Tool:
     """一条工具定义。字段刻意保持扁平，方便直接序列化成 MCP 的 tools/list。"""
 
     def __init__(self, name, description, method, path, schema, annotations,
-                 *, no_a11y=False):
+                 *, no_a11y=False, build=None):
         self.name = name
         self.description = description
         self.method = method
@@ -82,6 +83,23 @@ class Tool:
         self.annotations = annotations
         #: True 表示不依赖无障碍，装机阶段也能用
         self.no_a11y = no_a11y
+        #: 用户参数 → 引擎 body 的映射；None 表示同名直传
+        self.build = build
+
+    def payload_for(self, arguments: dict) -> dict:
+        """把工具层参数翻译成引擎真正读取的字段。
+
+        为什么要这层：工具的参数名是给人/给模型的（`fromX`、`startGap`、
+        `command`），引擎和 orchestrator 认的是各自的既有契约（`from` 数组、
+        `fromRadius`、`cmd`）。两边曾经各写一套，结果是「文档/工具说有，实际
+        静默不生效」。映射只写在这一个地方，并由
+        `tests/test_tool_contract.py` 对着引擎源码逐字段校验。
+        """
+        args = {key: value for key, value in (arguments or {}).items()
+                if key not in LOCAL_ONLY}
+        if self.build is None:
+            return args
+        return self.build(args)
 
     def __repr__(self) -> str:  # 便于调试
         return f"<Tool {self.name} {self.method} {self.path}>"
@@ -97,6 +115,46 @@ def _with_common(extra: dict | None = None, required: list[str] | None = None) -
     return _obj(props, required)
 
 
+#: 传输层字段：由 orchestrator / hub 消费，不透传给设备
+TRANSPORT = ("device", "opId")
+
+#: 只在本机生效的字段（MCP 的 inline 由分发层落盘/内联处理，引擎不认识）
+LOCAL_ONLY = ("inline",)
+
+
+def _carry(args: dict) -> dict:
+    """只保留传输层字段，用于拼装最终 body。"""
+    return {key: args[key] for key in TRANSPORT if key in args}
+
+
+def _drag_body(args: dict) -> dict:
+    body = {
+        "from": [args["fromX"], args["fromY"]],
+        "to": [args["toX"], args["toY"]],
+        "holdMs": args.get("holdMs", 500),
+        "durationMs": args.get("durationMs", 400),
+    }
+    body.update(_carry(args))
+    return body
+
+
+def _pinch_body(args: dict) -> dict:
+    body = {
+        "center": [args["centerX"], args["centerY"]],
+        "fromRadius": args["startGap"],
+        "toRadius": args["endGap"],
+        "durationMs": args.get("durationMs", 400),
+    }
+    body.update(_carry(args))
+    return body
+
+
+def _shell_body(args: dict) -> dict:
+    body = {"cmd": args["command"], "timeoutMs": args.get("timeoutMs", 30000)}
+    body.update(_carry(args))
+    return body
+
+
 TOOLS: list[Tool] = [
     # ---------------- 观测 ----------------
     Tool("android_ping", "引擎存活与无障碍状态", "GET", "/v1/ping",
@@ -105,13 +163,18 @@ TOOLS: list[Tool] = [
          _with_common(), {"readOnlyHint": True}, no_a11y=True),
     Tool("android_capabilities", "能力清单（是否支持截图 / shell）", "GET", "/v1/capabilities",
          _with_common(), {"readOnlyHint": True}, no_a11y=True),
-    Tool("android_dump_hierarchy", "导出当前界面节点树", "GET", "/v1/hierarchy",
-         _with_common({"maxDepth": intp("最大深度，0 表示不限制")}), READ),
+    Tool("android_dump_hierarchy", "导出当前界面节点树（超限时 data.truncated 为 true）", "GET", "/v1/hierarchy",
+         _with_common({"maxDepth": intp("最大深度，0 表示不限制（默认 64）", 64),
+                       "maxNodes": intp("最多导出多少个节点，0 表示不限制（默认 4000）", 4000),
+                       "includeInvisible": boolp("是否包含不可见节点")}), READ),
     Tool("android_app_current", "当前前台应用", "GET", "/v1/app/current",
          _with_common(), READ),
-    Tool("android_screenshot", "整屏或区域截图", "GET", "/v1/screenshot",
-         _with_common({"inline": boolp("是否内联返回图像"),
-                       "format": strp("png 或 raw")}), READ),
+    Tool("android_screenshot", "整屏或区域截图", "POST", "/v1/screenshot",
+         _with_common({"selector": SELECTOR,
+                       "padding": intp("在节点边界外扩的像素", 0),
+                       "format": strp("png 或 raw"),
+                       "timeoutMs": intp("等待节点出现的超时", 3000),
+                       "inline": boolp("MCP 专用：是否内联返回图像（不改动发给引擎的请求）")}), READ),
     Tool("android_list_ops", "在途操作列表", "GET", "/v1/ops",
          _with_common(), {"readOnlyHint": True}, no_a11y=True),
 
@@ -149,13 +212,16 @@ TOOLS: list[Tool] = [
     Tool("android_drag", "按住拖拽", "POST", "/v1/drag",
          _with_common({"fromX": intp("起点 x"), "fromY": intp("起点 y"),
                        "toX": intp("终点 x"), "toY": intp("终点 y"),
-                       "durationMs": intp("时长", 600)},
-                      ["fromX", "fromY", "toX", "toY"]), WRITE),
+                       "holdMs": intp("按住时长", 500),
+                       "durationMs": intp("拖动时长", 400)},
+                      ["fromX", "fromY", "toX", "toY"]), WRITE,
+         build=_drag_body),
     Tool("android_pinch", "双指缩放（地图/图片）", "POST", "/v1/pinch",
          _with_common({"centerX": intp("中心 x"), "centerY": intp("中心 y"),
-                       "startGap": intp("起始间距"), "endGap": intp("结束间距"),
+                       "startGap": intp("起始两指间距"), "endGap": intp("结束两指间距"),
                        "durationMs": intp("时长", 400)},
-                      ["centerX", "centerY", "startGap", "endGap"]), WRITE),
+                      ["centerX", "centerY", "startGap", "endGap"]), WRITE,
+         build=_pinch_body),
     Tool("android_global_action", "全局动作（back / home / recents / notifications）", "POST", "/v1/global",
          _with_common({"action": strp("动作名")}, ["action"]), WRITE),
     Tool("android_app_start", "拉起应用", "POST", "/v1/app/start",
@@ -168,7 +234,8 @@ TOOLS: list[Tool] = [
     Tool("android_shell", "设备侧 shell（需 Shizuku 或 root）", "POST", "/v1/shell",
          _with_common({"command": strp("要执行的命令"),
                        "timeoutMs": intp("超时", 30000)}, ["command"]),
-         {"destructiveHint": True, "openWorldHint": True}, no_a11y=True),
+         {"destructiveHint": True, "openWorldHint": True}, no_a11y=True,
+         build=_shell_body),
 ]
 
 #: MCP 里默认不注册的工具（需要显式开关）
