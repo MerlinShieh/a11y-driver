@@ -65,6 +65,10 @@ ROUTES = {
 HEARTBEAT_INTERVAL = 10.0
 HEARTBEAT_TIMEOUT = 30.0
 
+# 反连通道的防护上限（复查报告 S4）：单行最大字节数、同时握手的连接数
+MAX_LINE_BYTES = 64 * 1024
+MAX_HANDSHAKES = 16
+
 
 class EventHub:
     """事件环形缓冲 + 订阅广播。"""
@@ -132,6 +136,9 @@ class Link:
             remain = deadline - time.time()
             if remain <= 0:
                 raise TimeoutError("等待手机响应超时")
+            if len(self.buf) > MAX_LINE_BYTES:
+                # 没有换行的超长行：不要一直把内存吃下去（复查报告 S4）
+                raise ConnectionError(f"单行消息超过 {MAX_LINE_BYTES} 字节")
             self.sock.settimeout(remain)
             chunk = self.sock.recv(65536)
             if not chunk:
@@ -373,12 +380,18 @@ def resolve(device: str | None, use_alias: bool = True) -> tuple[Link | None, di
         return None, {"ok": False, "error": "DEVICE_OFFLINE"}
 
     if device:
-        for key, link in links:
-            candidates = {key, (link.device or {}).get("install_id", ""),
-                          (link.device or {}).get("model", ""),
-                          f"{link.addr[0]}:{link.addr[1]}"}
-            if device in candidates:
-                return link, None
+        matched = [link for key, link in links
+                   if device in {key, (link.device or {}).get("install_id", ""),
+                                 (link.device or {}).get("model", ""),
+                                 f"{link.addr[0]}:{link.addr[1]}"}]
+        if len(matched) == 1:
+            return matched[0], None
+        if matched:
+            # 型号不是唯一标识：两台同型号设备时按顺序取第一台属于静默猜错
+            # （复查报告 F6），这里明确报歧义，让调用方改用地址或 install_id
+            return None, {"ok": False, "error": "DEVICE_AMBIGUOUS", "device": device,
+                          "hint": "有多台设备匹配这个标识（同型号？），请改用地址或 install_id",
+                          "matched": [public_view(link) for link in matched]}
         return None, {"ok": False, "error": "DEVICE_NOT_FOUND", "device": device,
                       "online": [public_view(link) for _, link in links]}
 
@@ -390,15 +403,37 @@ def resolve(device: str | None, use_alias: bool = True) -> tuple[Link | None, di
                   "online": [public_view(link) for _, link in links]}
 
 
-def device_thread(conn: socket.socket, addr, tokens: set[str]) -> None:
+def _guarded_device_thread(conn: socket.socket, addr, tokens: set[str],
+                           handshake_slots: threading.BoundedSemaphore) -> None:
+    """握手阶段限流：只有拿到槽位的连接才允许读那一行 hello。
+
+    设备端口默认绑 0.0.0.0，未认证的对端本来可以无限开连接/发超长行把
+    hub 的线程和内存吃光（复查报告 S4）。槽位在认证通过后立刻归还，
+    长连接本身不再占用握手额度；名额的释放在 device_thread 里一次性完成。
+    """
+    device_thread(conn, addr, tokens, handshake_slots)
+
+
+def device_thread(conn: socket.socket, addr, tokens: set[str],
+                  handshake_slots: threading.BoundedSemaphore | None = None) -> None:
     link = Link(conn, addr)
     try:
-        hello = json.loads(link._readline(10.0))
-        if hello.get("token") not in tokens:
+        try:
+            hello = json.loads(link._readline(10.0))
+        except (TimeoutError, ConnectionError, ValueError) as exc:
+            log.warning("%s 握手失败：%s", addr, exc)
+            link.close()
+            return
+        if not isinstance(hello, dict) or hello.get("token") not in tokens:
             log.warning("%s 令牌不匹配，已拒绝", addr)
             link.send({"ok": False, "error": "UNAUTHORIZED"})
             link.close()
             return
+
+        # 认证已通过：先交还握手名额，避免正常设备因为别人占位而连不进来
+        if handshake_slots is not None:
+            handshake_slots.release()
+            handshake_slots = None
 
         link.device = hello.get("device", {})
         model = link.device.get("model", "unknown")
@@ -424,6 +459,8 @@ def device_thread(conn: socket.socket, addr, tokens: set[str]) -> None:
         link.close()
         unregister(link)
         log.info("设备已断开：%s:%s", addr[0], addr[1])
+        if handshake_slots is not None:
+            handshake_slots.release()
 
 
 def start_device_server(bind: str, port: int, tokens: set[str]) -> None:
@@ -432,9 +469,19 @@ def start_device_server(bind: str, port: int, tokens: set[str]) -> None:
     srv.bind((bind, port))
     srv.listen(8)
     log.info("等待手机反连：%s:%s", bind, port)
+    # 同时处于「未认证握手」状态的连接上限；正常设备一般只有 1~3 台
+    slots = threading.BoundedSemaphore(MAX_HANDSHAKES)
     while True:
         conn, addr = srv.accept()
-        threading.Thread(target=device_thread, args=(conn, addr, tokens), daemon=True).start()
+        if not slots.acquire(blocking=False):
+            log.warning("%s 握手连接数已达上限 %d，直接拒绝", addr, MAX_HANDSHAKES)
+            try:
+                conn.close()
+            except OSError:
+                pass
+            continue
+        threading.Thread(target=_guarded_device_thread,
+                         args=(conn, addr, tokens, slots), daemon=True).start()
 
 
 def make_handler(tokens: set[str]):
