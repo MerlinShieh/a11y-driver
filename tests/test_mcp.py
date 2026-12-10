@@ -173,6 +173,20 @@ class ToolsCallTest(unittest.TestCase):
         self.assertEqual("resource_link", content[1]["type"])
         self.assertFalse(response["result"]["structuredContent"]["inline"])
 
+    def test_同一进程连拍两张截图不会互相覆盖(self):
+        # 复查报告 F5：文件名原为 mcp-{pid}-{len}.png，同尺寸截图字节数相同会覆盖证据图
+        fake = (200, "image/png", b"\x89PNG" + b"0" * 100)
+        with mock.patch.object(mcp_dispatch.rest_call, "call_tool", return_value=fake):
+            first = call("tools/call", {**meta(), "name": "android_screenshot",
+                                        "arguments": {}})["result"]["content"][1]["uri"]
+            second = call("tools/call", {**meta(), "name": "android_screenshot",
+                                         "arguments": {}})["result"]["content"][1]["uri"]
+        self.assertNotEqual(first, second, "两次截图落到了同一个文件")
+        for uri in (first, second):
+            path = uri.removeprefix("file://")
+            self.assertTrue(os.path.exists(path), f"截图文件不存在: {path}")
+            os.remove(path)
+
     def test_截图要求内联时返回image(self):
         fake = (200, "image/png", b"\x89PNG" + b"0" * 100)
         with mock.patch.object(mcp_dispatch.rest_call, "call_tool", return_value=fake):
