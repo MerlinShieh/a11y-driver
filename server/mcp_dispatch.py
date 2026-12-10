@@ -14,6 +14,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import time
 import urllib.error
 
 import mcp_protocol as proto
@@ -201,7 +202,9 @@ def _binary_result(raw: bytes, content_type: str, inline: bool) -> dict:
         })
 
     os.makedirs(SHOT_DIR, exist_ok=True)
-    path = os.path.join(SHOT_DIR, f"mcp-{os.getpid()}-{len(raw)}.png")
+    # 同一进程里连拍的同尺寸截图字节数往往相同，只用 pid+长度会互相覆盖；
+    # 用纳秒时间戳保证每次落盘唯一（时间戳仍可排序，便于对齐步骤顺序）。
+    path = os.path.join(SHOT_DIR, f"mcp-{os.getpid()}-{time.time_ns()}-{len(raw)}.png")
     with open(path, "wb") as handle:
         handle.write(raw)
 
