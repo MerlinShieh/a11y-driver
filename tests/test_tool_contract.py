@@ -196,6 +196,23 @@ class EngineSideTest(unittest.TestCase):
                       "shell 失败只回 ok=false 会让上层显示 UNKNOWN")
 
 
+class CancelReachabilityTest(unittest.TestCase):
+    """复查报告 F3：控制命令不能被长任务堵在线程池队列里。"""
+
+    def test_控制命令内联执行(self):
+        source = read_source("ReverseClient.kt")
+        self.assertIn('private val INLINE_CMDS = setOf("cancel", "ops", "ping")', source,
+                      "cancel/ops 必须绕开线程池，否则线程池满时打断不了长任务")
+        self.assertIn("if (cmd in INLINE_CMDS)", source)
+
+    def test_超时参数有上限(self):
+        source = read_source("Commands.kt")
+        self.assertIn("const val MAX_OP_TIMEOUT_MS = 300_000L", source)
+        self.assertIn("raw.coerceAtMost(MAX_OP_TIMEOUT_MS)", source)
+        self.assertEqual(1, source.count('optLong("timeoutMs"'),
+                         "timeoutMs 只应在 timeoutOf() 里读一次，其它地方都走夹取")
+
+
 class OpenApiTest(unittest.TestCase):
     def _block(self, path: str) -> str:
         with open(os.path.join(ROOT, "docs", "openapi.yaml"), encoding="utf-8") as handle:

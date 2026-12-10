@@ -111,6 +111,57 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual("DEVICE_NOT_FOUND", error["error"])
         self.assertEqual(1, len(error["online"]))
 
+    def test_同型号两台设备报歧义而不是取第一台(self):
+        # 复查报告 F6：型号不是唯一标识，设备农场里同型号很常见
+        hub.register(make_link("a1" * 16, "MODEL-SAME", 6750))
+        hub.register(make_link("b2" * 16, "MODEL-SAME", 6751))
+        found, error = hub.resolve("MODEL-SAME")
+        self.assertIsNone(found)
+        self.assertEqual("DEVICE_AMBIGUOUS", error["error"])
+        self.assertEqual(2, len(error["matched"]))
+        self.assertIn("install_id", error["hint"])
+
+    def test_同型号时用地址仍能精确命中(self):
+        first = make_link("c3" * 16, "MODEL-SAME", 6760)
+        second = make_link("d4" * 16, "MODEL-SAME", 6761)
+        hub.register(first)
+        hub.register(second)
+        found, error = hub.resolve("127.0.0.1:6761")
+        self.assertIs(second, found)
+        self.assertIsNone(error)
+
+
+class LineGuardTest(unittest.TestCase):
+    """反连通道的防护上限（复查报告 S4）。"""
+
+    def setUp(self):
+        import socket as _socket
+        self.left, self.right = _socket.socketpair()
+
+    def tearDown(self):
+        hub.MAX_LINE_BYTES = 64 * 1024  # 还原，别影响同进程里的其它用例
+        for sock in (self.left, self.right):
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def test_超长单行被拒绝(self):
+        hub.MAX_LINE_BYTES = 1024  # 别真发 64 KB
+        link = hub.Link(self.left, ("127.0.0.1", 7000))
+        self.right.sendall(b"x" * 2048)
+        with self.assertRaises(ConnectionError):
+            link._readline(2.0)
+
+    def test_正常行照常返回(self):
+        link = hub.Link(self.left, ("127.0.0.1", 7001))
+        self.right.sendall('{"token": "t"}\n'.encode())
+        self.assertEqual('{"token": "t"}', link._readline(2.0))
+
+    def test_握手名额有上限(self):
+        self.assertGreaterEqual(hub.MAX_HANDSHAKES, 1)
+        self.assertLessEqual(hub.MAX_HANDSHAKES, 64)
+
 
 class EventTest(unittest.TestCase):
     def setUp(self):

@@ -138,6 +138,32 @@ class ToolsCallTest(unittest.TestCase):
         self.assertEqual("ENGINE_UNREACHABLE",
                          response["result"]["structuredContent"]["code"])
 
+    def test_设备离线时保留hub的结构化错误码(self):
+        # 复查报告 F4：503 + JSON 不是「连不上引擎」，不能吞掉 DEVICE_OFFLINE
+        import urllib.error
+        body = json.dumps({"ok": False, "error": "DEVICE_OFFLINE"}).encode()
+        error = urllib.error.HTTPError("http://127.0.0.1:1/v1/ui/ping", 503,
+                                       "Service Unavailable",
+                                       {"Content-Type": "application/json"},
+                                       io.BytesIO(body))
+        with mock.patch.object(mcp_dispatch.rest_call, "call_tool", side_effect=error):
+            response = call("tools/call", {**meta(), "name": "android_ping",
+                                           "arguments": {}})
+        result = response["result"]
+        self.assertTrue(result["isError"])
+        self.assertEqual("DEVICE_OFFLINE", result["structuredContent"]["code"])
+
+    def test_非json的http错误报出状态码(self):
+        import urllib.error
+        error = urllib.error.HTTPError("http://127.0.0.1:1/v1/ui/ping", 502,
+                                       "Bad Gateway",
+                                       {"Content-Type": "text/plain"},
+                                       io.BytesIO(b"bad gateway"))
+        with mock.patch.object(mcp_dispatch.rest_call, "call_tool", side_effect=error):
+            response = call("tools/call", {**meta(), "name": "android_ping",
+                                           "arguments": {}})
+        self.assertEqual("HTTP_502", response["result"]["structuredContent"]["code"])
+
     def test_截图默认落盘并给resource_link(self):
         fake = (200, "image/png", b"\x89PNG" + b"0" * 100)
         with mock.patch.object(mcp_dispatch.rest_call, "call_tool", return_value=fake):
