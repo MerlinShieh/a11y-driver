@@ -34,6 +34,17 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ws
 from logging_setup import setup, add_level_arg
 
+# 超时规则放在 `timeout_policy`，hub / 编排器 / CLI / MCP 共用同一份
+# （三次复核 R7：之前只改了 hub，另外三处仍各写各的默认值）。
+from timeout_policy import (  # noqa: E402
+    ENGINE_GRACE_S,
+    ENGINE_MAX_TIMEOUT_S,
+    FAST_TIMEOUT_S,
+    SLOW_COMMANDS,
+    SLOW_TIMEOUT_S,
+    timeout_for,
+)
+
 log = setup("mae.hub")
 
 ROUTES = {
@@ -70,33 +81,14 @@ HEARTBEAT_TIMEOUT = 30.0
 # （几百 KB ~ 数 MB）或几千个节点的 JSON，用 64 KB 去卡会把正常响应掐断
 # ——0.4.2 就踩过这个坑（二次复核报告 R1），所以响应侧单独给一个大上限。
 MAX_LINE_BYTES = 64 * 1024
-MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+# 4K 设备的 raw 截图是 RGBA base64：3840×2160×4 字节约 33 MB，base64 后约 44 MB，
+# 32 MB 会挡住它（三次复核 R8）。给到 64 MB，仍远低于会让 hub 内存吃紧的量级。
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 MAX_HANDSHAKES = 16
 
-# 引擎侧单个操作最长 300s（MAX_OP_TIMEOUT_MS），hub 不能比它先超时，
-# 否则调用方收到 DEVICE_ERROR 时引擎还在跑、worker 被占着（二次复核 R6）。
-ENGINE_MAX_TIMEOUT_S = 300.0
-SLOW_COMMANDS = ("wait", "waitstable", "scroll", "shell")
-SLOW_TIMEOUT_S = 60.0
-FAST_TIMEOUT_S = 25.0
-
-
 def call_timeout(cmd: str, payload: dict) -> float:
-    """按调用方给的 timeoutMs 推算 hub 侧等待时间，再夹到引擎上限之上。
-
-    * 带了 `timeoutMs`：用它 + 5s 余量（网络往返与序列化开销）；
-    * 没带：慢命令 60s、其余 25s，和以前一致；
-    * 上限：引擎最大 300s + 10s，避免调用方拿到"引擎还在跑"的假超时。
-    """
-    wanted = 0.0
-    raw = payload.get("timeoutMs") if isinstance(payload, dict) else None
-    try:
-        wanted = float(raw) / 1000.0
-    except (TypeError, ValueError):
-        wanted = 0.0
-    base = wanted + 5.0 if wanted > 0 else (
-        SLOW_TIMEOUT_S if cmd in SLOW_COMMANDS else FAST_TIMEOUT_S)
-    return min(max(base, FAST_TIMEOUT_S), ENGINE_MAX_TIMEOUT_S + 10.0)
+    """兼容旧签名的包装，实际规则见 `timeout_policy.timeout_for`。"""
+    return timeout_for(cmd, payload)
 
 
 class EventHub:

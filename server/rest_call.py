@@ -13,6 +13,8 @@ import json
 import urllib.parse
 import urllib.request
 
+from timeout_policy import timeout_for
+
 __all__ = ["fetch", "request", "call_tool"]
 
 
@@ -47,6 +49,12 @@ def request(method: str, url: str, token: str, body: dict | None = None,
 
 
 def call_tool(tool, payload: dict, base: str, token: str,
-              timeout: float = 60.0) -> tuple[int, str, bytes]:
-    """按工具定义发请求，返回原始响应（可能是 JSON，也可能是图片字节）。"""
+              timeout: float | None = None) -> tuple[int, str, bytes]:
+    """按工具定义发请求，返回原始响应（可能是 JSON，也可能是图片字节）。
+
+    `timeout` 不传时按 `timeout_policy.timeout_for(tool.name, payload)` 推算——
+    否则 `--timeout-ms 120000` 会在 60s 被客户端自己断开（三次复核 R7）。
+    """
+    if timeout is None:
+        timeout = timeout_for(tool.name, payload)
     return fetch(tool.method, base + tool.path, token, payload or None, timeout)

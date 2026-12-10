@@ -27,6 +27,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from timeout_policy import timeout_for
 from logging_setup import setup, add_level_arg
 
 log = setup("mae.orchestrator")
@@ -84,6 +85,31 @@ def detect_device() -> str:
     return ""
 
 
+def _payload_of(body: bytes | None, query: str) -> dict:
+    """从 body 或查询串里抠出 timeoutMs，供超时推算使用。"""
+    if body:
+        try:
+            parsed = json.loads(body.decode("utf-8") or "{}")
+            if isinstance(parsed, dict):
+                return parsed
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            pass
+    if query:
+        params = urllib.parse.parse_qs(query)
+        out: dict = {}
+        for key in ("timeoutMs", "cmd"):
+            values = params.get(key)
+            if values:
+                out[key] = values[0]
+        if "timeoutMs" in out:
+            try:
+                out["timeoutMs"] = int(out["timeoutMs"])
+            except (TypeError, ValueError):
+                out.pop("timeoutMs", None)
+        return out
+    return {}
+
+
 def ui_request(path: str, method: str, body: bytes | None,
                query: str = "") -> tuple[int, bytes, str]:
     """把请求转发给手机引擎，返回 (status, body, contentType)。
@@ -98,8 +124,12 @@ def ui_request(path: str, method: str, body: bytes | None,
         headers={"X-Auth-Token": Config.token, "Content-Type": "application/json"},
         method=method,
     )
+    # 超时跟着请求里的 timeoutMs 走：写死 30s 会让 wait/scroll 在新版里必然 503
+    # （三次复核 R7）。payload 在 body 里，method 非 POST 时从查询串里找。
+    wait = timeout_for(path, _payload_of(body, query))
+
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=wait) as r:
             return r.status, r.read(), r.headers.get("Content-Type", "application/json")
     except urllib.error.HTTPError as e:
         return e.code, e.read(), "application/json"
