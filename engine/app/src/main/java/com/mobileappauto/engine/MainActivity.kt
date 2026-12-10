@@ -35,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var shellInput: EditText
     private lateinit var shellOutput: TextView
     private lateinit var tokenInput: EditText
+    private lateinit var bindLabel: TextView
 
     private val pollHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pollCount = 0
@@ -160,6 +161,35 @@ class MainActivity : Activity() {
             restartEngine()
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row)
+
+        // ---------- 监听地址（仅服务端模式） ----------
+        root.addView(TextView(this).apply {
+            text = "监听地址（服务端模式；改动会重启引擎）"
+            textSize = 13f
+            setPadding(0, 28, 0, 4)
+            setTextColor(Color.DKGRAY)
+        })
+
+        bindLabel = TextView(this).apply {
+            text = "当前：${BindPolicy.describe(EngineService.bindAddr(this@MainActivity))}"
+            textSize = 14f
+        }
+        root.addView(bindLabel)
+
+        val bindRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bindRow.addView(button("全部网络") { switchBind(BindPolicy.ALL) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        bindRow.addView(button("仅本机") { switchBind(BindPolicy.LOOPBACK) },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(bindRow)
+
+        root.addView(TextView(this).apply {
+            text = "⚠️ 明文 HTTP：令牌、界面节点、截图都能被同网段嗅探。仅在受信网络使用；" +
+                "跨不可信网络时请选「仅本机」，PC 侧用 adb forward 转发。"
+            textSize = 12f
+            setPadding(0, 8, 0, 0)
+            setTextColor(Color.parseColor("#B00020"))
+        })
 
         // ---------- Shell 控制台 ----------
         root.addView(TextView(this).apply {
@@ -320,6 +350,19 @@ class MainActivity : Activity() {
             EngineService.start(this)
             pollHandler.postDelayed(pollTask, 500)
         }
+    }
+
+    /** 切换监听地址：只影响下一次启动，所以直接重启引擎让用户看到结果。 */
+    private fun switchBind(addr: String) {
+        val target = BindPolicy.normalize(addr)
+        if (EngineService.bindAddr(this) == target) return
+        Logx.i("UI", "监听地址 → ${BindPolicy.describe(target)}")
+        EngineService.setBind(this, target)
+        bindLabel.text = "当前：${BindPolicy.describe(target)}"
+        restartEngine()
+        android.widget.Toast.makeText(
+            this, "已改为${BindPolicy.describe(target)}", android.widget.Toast.LENGTH_SHORT
+        ).show()
     }
 
     /** 界面上显示的版本号；报问题时先看这一行。 */
@@ -495,13 +538,13 @@ class MainActivity : Activity() {
         address.text = if (mode == EngineService.MODE_REVERSE) {
             "模式：反连 → ${EngineService.reverseAddress(this)}\n令牌：$token"
         } else {
-            "模式：服务端\n地址：http://$ip:$port\n令牌：$token"
+            "模式：服务端（${BindPolicy.describe(EngineService.bindAddr(this))}）\n地址：http://$ip:$port\n令牌：$token"
         }
 
         modeHint.text = if (mode == EngineService.MODE_REVERSE) {
             "反连模式下，PC 端脚本访问 127.0.0.1:7912（由 hub 转给手机）"
         } else {
-            "服务端模式下，PC 直接访问手机 IP:$port"
+            "服务端模式下 PC 访问手机 IP:$port；选「仅本机」时改用 adb forward tcp:$port tcp:$port"
         }
 
         val shellKind = com.mobileappauto.engine.shell.ShellManager.kind()

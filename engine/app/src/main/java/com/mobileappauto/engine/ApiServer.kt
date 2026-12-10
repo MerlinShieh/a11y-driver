@@ -8,9 +8,10 @@ import java.io.ByteArrayInputStream
 /**
  * 手机端的 HTTP 网关（server 模式）。端口默认 7912。
  * 所有请求都要带 X-Auth-Token。
+ * 监听地址由 [BindPolicy] 决定：`0.0.0.0`（默认，局域网可访问）或 `127.0.0.1`（仅本机）。
  * 命令语义统一走 Commands，和反连通道保持一致。
  */
-class ApiServer(port: Int, private val token: String) : NanoHTTPD(port) {
+class ApiServer(host: String, port: Int, private val token: String) : NanoHTTPD(host, port) {
 
     override fun serve(session: IHTTPSession): Response {
         val uri = session.uri ?: "/"

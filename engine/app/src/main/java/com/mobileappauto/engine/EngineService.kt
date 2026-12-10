@@ -27,6 +27,7 @@ class EngineService : Service() {
         const val KEY_PORT = "port"
         const val KEY_MODE = "mode"
         const val KEY_REVERSE = "reverse"
+        const val KEY_BIND = "bind"
 
     /** 用户期望的运行状态，用于崩溃/被杀后自动恢复 */
     const val KEY_WANT_RUNNING = "want_running"
@@ -92,6 +93,14 @@ class EngineService : Service() {
         }
 
         fun port(ctx: Context): Int = prefs(ctx).getInt(KEY_PORT, DEFAULT_PORT)
+
+        /** 监听地址（仅 server 模式有意义）；只可能是 0.0.0.0 或 127.0.0.1。 */
+        fun bindAddr(ctx: Context): String =
+            BindPolicy.normalize(prefs(ctx).getString(KEY_BIND, BindPolicy.ALL))
+
+        fun setBind(ctx: Context, value: String) {
+            prefs(ctx).edit().putString(KEY_BIND, BindPolicy.normalize(value)).apply()
+        }
 
         fun mode(ctx: Context): String = prefs(ctx).getString(KEY_MODE, MODE_SERVER) ?: MODE_SERVER
 
@@ -163,13 +172,14 @@ class EngineService : Service() {
     private fun startServer() {
         val port = port(this)
         val token = token(this)
+        val host = bindAddr(this)
         try {
-            val srv = ApiServer(port, token)
+            val srv = ApiServer(host, port, token)
             srv.start(5000, false)
             server = srv
-            linkState = "监听 0.0.0.0:$port"
+            linkState = "监听 $host:$port"
             linkConnected = true
-            Logx.i(MODULE, "server mode on $port")
+            Logx.i(MODULE, "server mode on $host:$port")
         } catch (t: Throwable) {
             running = false
             lastError = t.message ?: t.toString()
