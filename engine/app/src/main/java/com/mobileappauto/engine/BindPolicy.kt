@@ -30,4 +30,14 @@ object BindPolicy {
     /** 界面上显示的中文说明。 */
     fun describe(addr: String): String =
         if (normalize(addr) == LOOPBACK) "仅本机（用 adb forward 访问）" else "全部网络（局域网可访问）"
+
+    /**
+     * 改监听地址后要不要重启引擎。
+     *
+     * 只有"值真的变了 + 引擎正在运行"才重启。引擎没跑的时候在这里重启，
+     * 等于用一个设置项把引擎偷偷拉起来，违背"启动必须由用户明确点"的约定
+     * （二次复核报告 R3）。
+     */
+    fun shouldRestart(running: Boolean, current: String, target: String): Boolean =
+        running && normalize(current) != normalize(target)
 }

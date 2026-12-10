@@ -352,14 +352,21 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 切换监听地址：只影响下一次启动，所以直接重启引擎让用户看到结果。 */
+    /**
+     * 切换监听地址：值真的变了才动，且只有引擎在运行时才重启让它立刻生效。
+     *
+     * 引擎没运行时只保存配置（下次启动生效）——在这里重启会把它意外拉起来（复查 R3）。
+     */
     private fun switchBind(addr: String) {
         val target = BindPolicy.normalize(addr)
-        if (EngineService.bindAddr(this) == target) return
-        Logx.i("UI", "监听地址 → ${BindPolicy.describe(target)}")
+        val current = EngineService.bindAddr(this)
+        if (current == target) return
+        val running = EngineService.running
+        Logx.i("UI", "监听地址 → ${BindPolicy.describe(target)}" +
+            if (running) "（运行中，重启生效）" else "（引擎未运行，下次启动生效）")
         EngineService.setBind(this, target)
         bindLabel.text = "当前：${BindPolicy.describe(target)}"
-        restartEngine()
+        if (BindPolicy.shouldRestart(running, current, target)) restartEngine() else refresh()
         android.widget.Toast.makeText(
             this, "已改为${BindPolicy.describe(target)}", android.widget.Toast.LENGTH_SHORT
         ).show()

@@ -18,6 +18,15 @@ object TokenPolicy {
     const val MAX_LENGTH = 64
 
     /**
+     * 不同字符数下限。
+     *
+     * 长度本身不等于熵：`aaaaaaaaaaaaaaaa` 长度达标但几乎无熵（二次复核 R5）。// desensitize:ignore
+     * 随机 16 位十六进制的不同字符数期望约 10，取 6 不会误伤，却能挡掉
+     * "同一个字符重复"和"几个字符循环"这两类典型弱令牌。
+     */
+    const val MIN_DISTINCT = 6
+
+    /**
      * 校验用户输入的自定义令牌。
      *
      * @return `null` 表示合法；否则返回给用户看的中文原因（直接显示在界面上）。
@@ -33,6 +42,10 @@ object TokenPolicy {
         }
         if (!token.all { c -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_' }) {
             return "令牌只能用字母、数字、- 和 _（不支持中文与符号）"
+        }
+        val distinct = token.toSet().size
+        if (distinct < MIN_DISTINCT) {
+            return "令牌太有规律（只有 $distinct 种字符，至少要 $MIN_DISTINCT 种），请用「随机生成新令牌」"
         }
         return null
     }

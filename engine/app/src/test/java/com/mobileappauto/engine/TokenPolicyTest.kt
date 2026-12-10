@@ -41,7 +41,8 @@ class TokenPolicyTest {
     @Test
     fun `长度边界`() {
         assertNull(TokenPolicy.validate("abcdEF01-_234567"))                 // 正好 16
-        assertNull(TokenPolicy.validate("a".repeat(TokenPolicy.MAX_LENGTH)))  // 正好 64
+        // 正好 64 位且字符够杂才合法（"a" * 64 会被熵规则挡掉，见下面的用例）
+        assertNull(TokenPolicy.validate("abcdEF01-_234567".repeat(4)))  // 正好 64
         assertNotNull(TokenPolicy.validate("a".repeat(TokenPolicy.MAX_LENGTH + 1)))
     }
 
@@ -51,6 +52,17 @@ class TokenPolicyTest {
         assertNotNull(TokenPolicy.validate("abcd ef01 2345678")) // 空格
         assertNotNull(TokenPolicy.validate("abcd/ef01+2345678")) // 会破坏 URL / 头部
         assertNotNull(TokenPolicy.validate("abcd令牌0123456789"))
+    }
+
+    @Test
+    fun `长度够但字符太单薄也算弱令牌`() {
+        // 二次复核 R5：长度不等于熵，16 个相同字符能通过长度校验却没有强度
+        assertNotNull(TokenPolicy.validate("a".repeat(16)))
+        assertNotNull(TokenPolicy.validate("ab".repeat(8)))
+        assertNotNull(TokenPolicy.validate("abc".repeat(6)))
+        // 随机 16 位十六进制的不同字符数期望约 10，不能误伤
+        assertNull(TokenPolicy.validate("9f2c7a41d8e05b63"))  // desensitize:ignore
+        assertNull(TokenPolicy.validate("abcdEF01-_234567"))
     }
 
     @Test
