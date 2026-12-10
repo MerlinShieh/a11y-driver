@@ -12,10 +12,16 @@ object OpRegistry {
 
     private val ops = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicBoolean>()
 
-    /** 注册一个操作；id 为空则忽略（不允许取消） */
+    /**
+     * 注册一个操作；id 为空则忽略（不允许取消）。
+     *
+     * 用 putIfAbsent 而不是直接覆盖：同一个 opId 可能被内外两层先后注册
+     * （HTTP 的 withOp 一层、ProcessRunner 一层），覆盖会把已置位的取消标志重置成 false，
+     * 用户在两层之间点的那次「停止」就被静默丢掉了。
+     */
     fun begin(id: String?) {
         if (id.isNullOrBlank()) return
-        ops[id] = java.util.concurrent.atomic.AtomicBoolean(false)
+        ops.putIfAbsent(id, java.util.concurrent.atomic.AtomicBoolean(false))
     }
 
     /** 结束并清理 */

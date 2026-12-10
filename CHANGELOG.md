@@ -2,6 +2,55 @@
 
 遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格；版本号遵循语义化。
 
+## [0.4.8] - 2026-12-10
+
+界面上的 shell 控制台从「能跑」补到「能用」：大输出不再把 App 撑崩，长命令能中途停止，完整内容点开再看。
+
+### 修复
+
+- **【崩溃级】大量输出直接把 App 撑崩**。界面执行 `seq 1 400000`（2.7 MB / 40 万行）时
+  `java.lang.OutOfMemoryError`，进程崩溃后靠自恢复才回来。根因是 `readText()` 全量读进内存再整段塞进 `TextView`，
+  而 Android 的 `TextView` 对超长文本本身也不堪重负。现在读流即限流：默认每条流只留 64 KB（头 30% + 尾 70%），
+  边读边丢中间部分，峰值内存与输出大小无关。
+- **长命令无法取消**。`/v1/shell` 此前不走 `OpRegistry`，界面执行 `sleep 60` 后既没有停止按钮，`/v1/cancel`
+  也返回 `cancelled:0`。现在 shell 走 `withOp` 并在等待时分片轮询取消位，取消时 `destroy()` 进程——
+  只放弃等待而不杀进程的话，占着 CPU 的命令会继续跑，用户以为停了其实没停。
+- **界面「停止」按钮点了没反应**。界面路径不经过 HTTP 的 `withOp`，opId 只塞进了 `ShellOptions`，
+  `OpRegistry.cancel` 找不到对应 id 直接返回 false。改由 `ProcessRunner.run` 自己注册/注销取消位，
+  「只要传了 opId 就能取消」成为这条路径自身的保证。同时 `OpRegistry.begin` 改用 `putIfAbsent`，
+  避免内外两层先后注册时把已置位的取消标志重置成 false。
+- **动态命令（`top`、`watch`）无法正确展示**。这类命令不会自己结束，只能等超时；`top` 的 ANSI 控制码
+  （光标定位、清屏、隐藏光标）混进输出后是一堆乱码。现在输出管线里加了 ANSI 过滤器（CSI / OSC / 单字符转义，
+  跨 chunk 保持状态），界面看到的是纯文本；命令仍需自行加 `-n 1` 之类的参数才会退出。
+
+### 新增
+
+- **输出窗口三件套**：预览区固定显示前 2000 字符并提示「共 N 字符，点放大查看全文」；
+  「放大」弹出可滚动的全屏对话框，带「复制全文」与「关闭」；「停止」按钮在命令运行期间亮起，
+  与 HTTP `/v1/cancel` 走完全相同的取消通道。
+- `/v1/shell` 新增 `maxChars` 参数（1024 ~ 4 MB，默认 64 KB），响应新增
+  `truncated` / `stdoutBytes` / `stderrBytes` / `cancelled` / `droppedChars`——
+  **`stdout` 只是展示文本，原始大小看 `stdoutBytes`**。
+- 编排器 `/v1/shell` 同步新增 `maxBytes` 参数与相同的截断语义（头 30% + 尾 70%，中间注明省略多少字节）。
+- `ShellManager.capabilities()` 回报 `maxOutputChars` / `maxOutputCharsLimit`。
+
+### 变更
+
+- 设备侧 shell 输出默认不再全量返回。此前 3 MB 的输出会原样穿过网络，PC 侧脚本拿到的是完整数据但也可能撑爆自己的内存；
+  现在默认 64 KB 并明确标记 `truncated`，需要更多就显式传 `maxChars` / `maxBytes`。
+- 两条 shell 通道（Shizuku / root）改为共用 `ProcessRunner`，避免两侧各写一份、其中一份忘了限流。
+
+### 测试
+
+- Android 新增 `OutputCollectorTest`（6 条）、`AnsiFilterTest`（6 条）、`ProcessRunnerCancelTest`（6 条）、
+  `ShellWiringTest`（7 条），共 93 条全过。三处做了变异验证：去掉 `truncated` 计算、去掉 `OpRegistry.begin`、
+  把 `begin` 改回覆盖写，都会让对应测试变红。
+- Python 新增 `tests/test_shell_output.py`（6 条），247 条全过。
+- 真机（Android 15 模拟器）实测：`seq 1 400000` 回 `truncated=True stdoutBytes=2688895`、回传 65573 字符；
+  `maxChars=1024` 回传 1057 字符；`sleep 60` + `opId` 可被 `/v1/cancel` 在 1.2s 内中断；
+  界面执行 `sleep 25` 后点「停止」，`sleep` 进程 2s 内消失、界面显示 `已取消`；预览框 2087 字符、
+  放大窗口可选 65643 字符全文；全程 logcat 无 OOM / FATAL。
+
 ## [0.4.7] - 2026-12-10
 
 设备侧 Shizuku 通道的端到端验证（此前一直是「已编译未验证」的技术债）。装上 Shizuku 后第一个命令就失败，暴露了一个只有真机才能发现的兼容问题。

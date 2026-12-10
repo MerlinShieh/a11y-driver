@@ -288,17 +288,32 @@ object Commands {
                     if (shellCmd.isBlank()) {
                         JSONObject().put("ok", false).put("error", "EMPTY_CMD")
                     } else {
-                        val result = com.mobileappauto.engine.shell.ShellManager
-                            .exec(shellCmd, timeoutOf(p, 30_000L))
-                        val out = result.toJson()
-                        // 失败时要给出错误码，否则上层只能看到 ok=false + 空 error（会显示 UNKNOWN）
-                        if (!result.ok) {
-                            out.put(
-                                "error",
-                                if (result.kind == "none") "SHELL_UNAVAILABLE" else "SHELL_FAILED"
+                        // 走 withOp 才能被 /v1/cancel 打断：之前 shell 不在注册表里，
+                        // 界面上点不动的长命令只能等超时。
+                        withOp(p) { opId ->
+                            val result = com.mobileappauto.engine.shell.ShellManager.exec(
+                                shellCmd,
+                                com.mobileappauto.engine.shell.ShellOptions(
+                                    timeoutMs = timeoutOf(p, 30_000L),
+                                    maxChars = com.mobileappauto.engine.shell.OutputCollector
+                                        .clampLimit(p.optInt("maxChars", 0)),
+                                    opId = opId
+                                )
                             )
+                            val out = result.toJson()
+                            // 失败时要给出错误码，否则上层只能看到 ok=false + 空 error（会显示 UNKNOWN）
+                            if (!result.ok) {
+                                out.put(
+                                    "error",
+                                    when {
+                                        result.cancelled -> "CANCELLED"
+                                        result.kind == "none" -> "SHELL_UNAVAILABLE"
+                                        else -> "SHELL_FAILED"
+                                    }
+                                )
+                            }
+                            out
                         }
-                        out
                     }
                 }
 

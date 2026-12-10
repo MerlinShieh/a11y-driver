@@ -46,7 +46,7 @@ ENGINE_FIELDS = {
     "android_global_action": {"action"},
     "android_app_start": {"package"},
     "android_cancel": {"all", "opId"},
-    "android_shell": {"cmd", "timeoutMs"},
+    "android_shell": {"cmd", "timeoutMs", "maxChars"},
     # 只读端点里 app/current 不需要参数
     "android_app_current": set(),
 }
@@ -142,6 +142,17 @@ class LegacyShapeTest(unittest.TestCase):
         self.assertEqual({"cmd": "id", "timeoutMs": 30000}, payload)
         self.assertNotIn("command", payload)
 
+    def test_shell不传maxChars时不发明文字段(self):
+        # 不传就让服务端用自己的默认值：客户端也写一份默认上限，
+        # 将来两边改不同步就是「看着传了其实没生效」
+        payload = tools.get("android_shell").payload_for({"command": "id"})
+        self.assertNotIn("maxChars", payload)
+
+    def test_shell传了maxChars就透传(self):
+        payload = tools.get("android_shell").payload_for(
+            {"command": "id", "maxChars": 131072})
+        self.assertEqual(131072, payload["maxChars"])
+
     def test_MCP专用字段不透传(self):
         payload = tools.get("android_screenshot").payload_for(
             {"selector": {"text": "x"}, "inline": True})
@@ -192,8 +203,14 @@ class EngineSideTest(unittest.TestCase):
 
     def test_shell失败也有错误码(self):
         source = read_source("Commands.kt")
-        self.assertIn('if (result.kind == "none") "SHELL_UNAVAILABLE" else "SHELL_FAILED"', source,
+        self.assertIn('result.kind == "none" -> "SHELL_UNAVAILABLE"', source,
                       "shell 失败只回 ok=false 会让上层显示 UNKNOWN")
+        self.assertIn('else -> "SHELL_FAILED"', source)
+
+    def test_shell取消有独立的错误码(self):
+        # 取消不是失败：上层要能区分"用户主动停了"和"命令自己崩了"
+        source = read_source("Commands.kt")
+        self.assertIn('result.cancelled -> "CANCELLED"', source)
 
 
 class CancelReachabilityTest(unittest.TestCase):

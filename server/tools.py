@@ -151,6 +151,10 @@ def _pinch_body(args: dict) -> dict:
 
 def _shell_body(args: dict) -> dict:
     body = {"cmd": args["command"], "timeoutMs": args.get("timeoutMs", 30000)}
+    # 不传就不写：让服务端用自己的默认值，
+    # 避免客户端与服务端各写一份默认上限又漂移
+    if args.get("maxChars") is not None:
+        body["maxChars"] = args["maxChars"]
     body.update(_carry(args))
     return body
 
@@ -233,7 +237,9 @@ TOOLS: list[Tool] = [
     # ---------------- 需额外权限，默认不暴露 ----------------
     Tool("android_shell", "设备侧 shell（需 Shizuku 或 root）", "POST", "/v1/shell",
          _with_common({"command": strp("要执行的命令"),
-                       "timeoutMs": intp("超时", 30000)}, ["command"]),
+                       "timeoutMs": intp("超时", 30000),
+                       "maxChars": intp("最多保留多少字符（默认 65536，上限 4194304）")},
+                      ["command"]),
          {"destructiveHint": True, "openWorldHint": True}, no_a11y=True,
          build=_shell_body),
 ]

@@ -55,6 +55,16 @@ class OpControlTest {
         assertTrue(OpRegistry.isCancelled("b"))
     }
 
+    @Test
+    fun `重复注册不重置已置位的取消标志`() {
+        // HTTP 的 withOp 与 ProcessRunner 会先后注册同一个 opId；
+        // 若第二次注册把标志重置成 false，用户点的「停止」就被吞掉了（0.4.8 踩到过）
+        OpRegistry.begin("dup")
+        assertTrue(OpRegistry.cancel("dup"))
+        OpRegistry.begin("dup")
+        assertTrue("重复 begin 必须保留取消位", OpRegistry.isCancelled("dup"))
+    }
+
     // ---------- 重试策略 ----------
 
     @Test

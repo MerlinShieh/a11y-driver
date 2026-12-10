@@ -49,16 +49,21 @@ object ShellManager {
 
     fun available(): Boolean = current != null
 
-    fun exec(command: String, timeoutMs: Long = 30_000): ShellResult {
+    fun exec(command: String, timeoutMs: Long = 30_000): ShellResult =
+        exec(command, ShellOptions(timeoutMs = timeoutMs))
+
+    fun exec(command: String, options: ShellOptions): ShellResult {
         val p = current
             ?: return ShellResult(false, -1, "", "SHELL_UNAVAILABLE", "none", 0)
-        return p.exec(command, timeoutMs)
+        return p.exec(command, options)
     }
 
     fun capabilities(): JSONObject = JSONObject()
         .put("available", available())
         .put("kind", kind())
         .put("via", "on-device")
+        .put("maxOutputChars", OutputCollector.DEFAULT_LIMIT)
+        .put("maxOutputCharsLimit", OutputCollector.MAX_LIMIT)
         .put(
             "hint",
             if (available()) {

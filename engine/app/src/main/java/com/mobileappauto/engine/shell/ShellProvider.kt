@@ -16,5 +16,11 @@ import android.content.Context
 interface ShellProvider {
     val kind: String
     fun isAvailable(context: Context): Boolean
-    fun exec(command: String, timeoutMs: Long): ShellResult
+
+    /** 兼容旧调用：不可取消、用默认输出上限 */
+    fun exec(command: String, timeoutMs: Long): ShellResult =
+        exec(command, ShellOptions(timeoutMs = timeoutMs))
+
+    /** 正式入口：可指定输出上限与取消标识 */
+    fun exec(command: String, options: ShellOptions): ShellResult
 }

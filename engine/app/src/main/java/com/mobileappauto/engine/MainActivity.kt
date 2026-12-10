@@ -34,8 +34,16 @@ class MainActivity : Activity() {
     private lateinit var shellStatus: TextView
     private lateinit var shellInput: EditText
     private lateinit var shellOutput: TextView
+    private lateinit var shellRunButton: Button
+    private lateinit var shellStopButton: Button
+    private lateinit var shellExpandButton: Button
     private lateinit var tokenInput: EditText
     private lateinit var bindLabel: TextView
+
+    /** 最近一次 shell 的完整输出（已限流），放大窗口用 */
+    private var lastShellText: String = ""
+    private var lastShellTitle: String = ""
+    private var shellRunning = false
 
     private val pollHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var pollCount = 0
@@ -213,7 +221,12 @@ class MainActivity : Activity() {
         root.addView(shellInput)
 
         val shellRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        shellRow.addView(button("执行") { runShellCommand() },
+        shellRunButton = button("执行") { runShellCommand() }
+        shellRow.addView(shellRunButton,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        shellStopButton = button("停止") { stopShellCommand() }
+        shellStopButton.isEnabled = false
+        shellRow.addView(shellStopButton,
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         shellRow.addView(button("申请 Shizuku") { requestShizuku() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -223,11 +236,29 @@ class MainActivity : Activity() {
         // 不能跟「启动引擎」绑在一起
         root.addView(button("检测 root（会弹授权框）") { probeRoot() })
 
+        val outHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 20, 0, 0)
+        }
+        outHeader.addView(TextView(this).apply {
+            text = "输出"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        shellExpandButton = button("放大") { showShellOutputDialog() }
+        shellExpandButton.isEnabled = false
+        outHeader.addView(shellExpandButton, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(outHeader)
+
+        // 只渲染预览：完整内容留在 lastShellText 里由放大窗口呈现。
+        // 直接把几十万字符塞进这个 TextView 会 OOM（0.4.7 实测崩过一次）。
         shellOutput = TextView(this).apply {
             textSize = 12f
             setPadding(0, 8, 0, 0)
             setTextIsSelectable(true)
-            text = "（输出会显示在这里）"
+            text = "（输出会显示在这里；内容较多时点右上角「放大」查看全文）"
         }
         root.addView(shellOutput)
 
@@ -431,23 +462,120 @@ class MainActivity : Activity() {
         else -> "$bytes B"
     }
 
+    /** 预览区最多显示多少字符：再多既看不清也没必要，完整内容在放大窗口里 */
+    private companion object {
+        const val PREVIEW_CHARS = 2_000
+        const val SHELL_TIMEOUT_MS = 30_000L
+    }
+
     private fun runShellCommand() {
+        if (shellRunning) return
         val cmd = shellInput.text.toString().trim()
         if (cmd.isEmpty()) {
             shellOutput.text = "请输入命令"
             return
         }
-        shellOutput.text = "执行中…"
+
+        val opId = "ui-shell-${System.currentTimeMillis()}"
+        currentOpId = opId
+        setShellRunning(true, "执行中…  $cmd")
+
         Thread {
-            val r = com.mobileappauto.engine.shell.ShellManager.exec(cmd, 30_000)
+            val r = com.mobileappauto.engine.shell.ShellManager.exec(
+                cmd,
+                com.mobileappauto.engine.shell.ShellOptions(
+                    timeoutMs = SHELL_TIMEOUT_MS,
+                    opId = opId
+                )
+            )
             runOnUiThread {
-                shellOutput.text = buildString {
-                    append("exit=${r.exitCode}  kind=${r.kind}  ${r.elapsedMs}ms\n")
-                    if (r.stdout.isNotBlank()) append(r.stdout.trim()).append('\n')
-                    if (r.stderr.isNotBlank()) append("[stderr] ").append(r.stderr.trim())
-                }
+                setShellRunning(false, null)
+                renderShellResult(cmd, r)
             }
         }.start()
+    }
+
+    /** 停止：走和 HTTP /v1/cancel 完全相同的取消通道，保证行为一致 */
+    private fun stopShellCommand() {
+        if (!shellRunning) return
+        val opId = currentOpId ?: return
+        OpRegistry.cancel(opId)
+        shellStatus.text = "正在停止…"
+    }
+
+    private var currentOpId: String? = null
+
+    private fun setShellRunning(running: Boolean, status: String?) {
+        shellRunning = running
+        if (!running) currentOpId = null
+        shellRunButton.isEnabled = !running
+        shellStopButton.isEnabled = running
+        shellInput.isEnabled = !running
+        if (status != null) shellStatus.text = status
+    }
+
+    private fun renderShellResult(cmd: String, r: com.mobileappauto.engine.shell.ShellResult) {
+        val head = buildString {
+            append("exit=").append(r.exitCode)
+            append("  kind=").append(r.kind)
+            append("  ").append(r.elapsedMs).append("ms")
+            if (r.cancelled) append("  已取消")
+            else if (!r.ok) append("  失败")
+            append('\n')
+            if (r.stdoutBytes >= 0) {
+                append("输出 ").append(formatSize(r.stdoutBytes))
+                if (r.truncated) append("（已截断，省略 ").append(r.droppedChars).append(" 字符）")
+                append('\n')
+            }
+        }
+
+        val body = buildString {
+            if (r.stdout.isNotBlank()) append(r.stdout.trim()) else append("（无输出）")
+            if (r.stderr.isNotBlank()) append("\n[stderr] ").append(r.stderr.trim())
+        }
+
+        lastShellTitle = "$cmd\n$head"
+        lastShellText = body
+        shellExpandButton.isEnabled = true
+
+        // 预览只取头部：用户点「放大」才看全文
+        shellOutput.text = if (body.length <= PREVIEW_CHARS) {
+            head + body
+        } else {
+            head + body.substring(0, PREVIEW_CHARS) +
+                "\n…… 预览已截断，共 " + body.length + " 字符，点「放大」查看全文"
+        }
+    }
+
+    /** 放大窗口：整屏显示，自带滚动与「复制全文」 */
+    private fun showShellOutputDialog() {
+        if (lastShellText.isEmpty()) return
+        val ctx = this
+        val scroll = ScrollView(ctx)
+        val tv = TextView(ctx).apply {
+            text = lastShellTitle + "\n" + lastShellText
+            textSize = 12f
+            setPadding(24, 24, 24, 24)
+            setTextIsSelectable(true)
+            typeface = Typeface.MONOSPACE
+        }
+        scroll.addView(tv)
+        android.app.AlertDialog.Builder(ctx)
+            .setTitle("输出详情")
+            .setView(scroll)
+            .setPositiveButton("关闭", null)
+            .setNeutralButton("复制全文") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText("shell output", lastShellTitle + "\n" + lastShellText)
+                )
+                toast("已复制")
+            }
+            .show()
+    }
+
+    private fun toast(msg: String) {
+        android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()
     }
 
     private fun requestShizuku() {

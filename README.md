@@ -1,4 +1,4 @@
-# A11y Driver
+﻿# A11y Driver
 
 [![CI](https://github.com/MerlinShieh/a11y-driver/actions/workflows/ci.yml/badge.svg)](https://github.com/MerlinShieh/a11y-driver/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
@@ -32,7 +32,8 @@ scripts/    构建、状态检查、脱敏检查、发版工具
 
 | 版本 | 说明 | 下载 |
 |---|---|---|
-| v0.4.7 | **最新**（补丁版）：修复 Shizuku 通道下所有 shell 命令失败，设备侧 shell 端到端打通 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.4.8 | **最新**：界面 shell 控制台支持大输出限流、放大查看与中途停止（修复执行 `seq 1 400000` 崩溃） | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.4.7 | 修复 Shizuku 通道下所有 shell 命令失败，设备侧 shell 端到端打通 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.7) |
 | v0.4.6 | 统一全链路超时口径、大响应上限提到 64 MB、编译零告警 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.6) |
 | v0.4.5 | 修复反连模式大响应被 64 KB 上限掐断（截图/大节点树不可用），全链路超时按 `timeoutMs` 推算 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.5) |
 | v0.4.4 | 可用「仅本机」监听 + 明文传输警示，令牌强度校验，截图落盘不再互相覆盖 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.4) |
@@ -44,7 +45,7 @@ scripts/    构建、状态检查、脱敏检查、发版工具
 - 包名 `com.mobileappauto.engine`，minSdk 30（Android 11），targetSdk 34
 - 使用独立密钥签名；SHA-256 见 Release 页面
 - 首次安装需手动开启无障碍，注意 Android 13+ 的「受限设置」
-- **升级**：0.3.x → 0.4.7 可直接覆盖；**0.2.0 及更早必须先卸载**（签名密钥变更）
+- **升级**：0.3.x → 0.4.8 可直接覆盖；**0.2.0 及更早必须先卸载**（签名密钥变更）
 - **验证范围**：目前仅在 Android 模拟器（Android 15 / Android 12）验证，**尚未在真机验证**，详见 [兼容性矩阵](docs/兼容性矩阵.md)
 
 ## 安全提示

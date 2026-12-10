@@ -59,6 +59,45 @@ class Config:
     adb_enabled = True
 
 
+# 单条命令的输出上限：40 万行（约 3 MB）全量回传给脚本没有意义，
+# 还会让调用侧的 json.loads 和内存一起飙。默认 64 KB，可用 maxBytes 调整。
+DEFAULT_MAX_OUTPUT_BYTES = 64 * 1024
+MAX_OUTPUT_BYTES_LIMIT = 4 * 1024 * 1024
+
+
+def clamp_output_limit(raw: object) -> int:
+    """把调用方给的上限夹到 [1 KB, 4 MB]；非法值回落默认。"""
+    try:
+        value = int(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return DEFAULT_MAX_OUTPUT_BYTES
+    if value <= 0:
+        return DEFAULT_MAX_OUTPUT_BYTES
+    return max(1024, min(value, MAX_OUTPUT_BYTES_LIMIT))
+
+
+def trim_output(text: str, max_bytes: int) -> tuple[str, bool, int]:
+    """按字节上限截断文本，首尾各留一半。
+
+    为什么保留尾部：`cat` 大文件、`ls -R` 这类命令，用户真正要看的是最后几行
+    （报错、结论）。只留头部等于把最有用的部分丢掉。
+
+    返回 (截断后的文本, 是否截断, 原始字节数)。
+    """
+    raw = text.encode("utf-8", "replace")
+    total = len(raw)
+    if total <= max_bytes:
+        return text, False, total
+
+    head_bytes = int(max_bytes * 0.3)
+    tail_bytes = max_bytes - head_bytes
+    head = raw[:head_bytes].decode("utf-8", "ignore")
+    tail = raw[-tail_bytes:].decode("utf-8", "ignore")
+    dropped = total - head_bytes - tail_bytes
+    merged = f"{head}\n…… 已省略 {dropped} 字节（原输出 {total} 字节）……\n{tail}"
+    return merged, True, total
+
+
 def adb(*args: str, timeout: float = 30.0) -> tuple[int, str, str]:
     """执行 adb 命令，返回 (exitCode, stdout, stderr)。"""
     cmd = [ADB]
@@ -256,6 +295,11 @@ def make_handler():
             timeout = float(payload.get("timeoutMs", 30000)) / 1000.0
             started = time.time()
             code, out, err = adb("shell", cmd, timeout=timeout)
+            # ADB 通道把设备输出整段回传，同样要限流：外部命令一条 `cat` 就能
+            # 吐上百 MB，调用侧 json.loads 会直接吃掉几百 MB 内存。
+            limit = clamp_output_limit(payload.get("maxBytes"))
+            out, truncated, total = trim_output(out, limit)
+            err, err_truncated, err_total = trim_output(err, limit)
             self._json(200, {
                 "ok": code == 0,
                 "exitCode": code,
@@ -264,6 +308,10 @@ def make_handler():
                 "elapsedMs": int((time.time() - started) * 1000),
                 "cmd": cmd,
                 "kind": "adb",
+                "truncated": truncated or err_truncated,
+                "stdoutBytes": total,
+                "stderrBytes": err_total,
+                "maxBytes": limit,
             })
 
         def _logcat(self, query: dict) -> None:
