@@ -32,7 +32,8 @@ scripts/    构建、状态检查、脱敏检查、发版工具
 
 | 版本 | 说明 | 下载 |
 |---|---|---|
-| v0.4.2 | **最新**（补丁版）：取消请求不再被长任务堵住、MCP 保留结构化错误码、反连握手加防护、型号寻址歧义 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.4.4 | **最新**（补丁版）：可用「仅本机」监听 + 明文传输警示，令牌强度校验，截图落盘不再互相覆盖 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/latest) |
+| v0.4.2 | 补丁版：取消请求不再被长任务堵住、MCP 保留结构化错误码、反连握手加防护、型号寻址歧义 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.2) |
 | v0.4.1 | 补丁版：修复工具层拖拽/缩放/shell 发不出、截图能力缺失、GET 参数丢失、非法正则通配 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.1) |
 | v0.4.0 | 多机、CLI、MCP、日志体系、崩溃兜底 | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.4.0) |
 | v0.3.1 | 单机稳定版（M1~M4） | [Releases](https://github.com/MerlinShieh/a11y-driver/releases/tag/v0.3.1) |
@@ -40,8 +41,25 @@ scripts/    构建、状态检查、脱敏检查、发版工具
 - 包名 `com.mobileappauto.engine`，minSdk 30（Android 11），targetSdk 34
 - 使用独立密钥签名；SHA-256 见 Release 页面
 - 首次安装需手动开启无障碍，注意 Android 13+ 的「受限设置」
-- **升级**：0.3.x → 0.4.2 可直接覆盖；**0.2.0 及更早必须先卸载**（签名密钥变更）
+- **升级**：0.3.x → 0.4.4 可直接覆盖；**0.2.0 及更早必须先卸载**（签名密钥变更）
 - **验证范围**：目前仅在 Android 模拟器（Android 15 / Android 12）验证，**尚未在真机验证**，详见 [兼容性矩阵](docs/兼容性矩阵.md)
+
+## 安全提示
+
+引擎在手机上起的是**明文 HTTP** 服务，令牌、界面节点、截图都会以明文经过网络。它本质上是「把屏幕的读写能力开放出去」，因此：
+
+- **只在受信网络使用**。咖啡馆、酒店、公司访客 WiFi 这类同网段环境，别人可以嗅探到令牌，进而点你的屏幕、读你的截屏。
+- 手机侧监听地址可在界面上切成 **「仅本机」（127.0.0.1）**，此时局域网内任何人都连不上；PC 侧改为通过 ADB 转发访问：
+
+  ```bash
+  adb forward tcp:7912 tcp:7912
+  # 引擎地址填 http://127.0.0.1:7912（令牌照旧）
+  ```
+
+- 令牌至少 16 位、只允许字母数字与 `-` `_`，弱令牌在界面上会被直接拒绝、不会生效。
+- 需要跨不可信网络时，请套一层 TLS 隧道（如 `ssh -L`、`stunnel`），不要直接把 7912 暴露到公网。
+- 鉴权本身是统一的：引擎、hub、CLI、MCP 全都用手机界面上那一个令牌（`X-Auth-Token` / `Authorization: Bearer`）。
+
 
 ## 快速开始
 
