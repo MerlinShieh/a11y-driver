@@ -165,12 +165,22 @@ class LineGuardTest(unittest.TestCase):
         self.assertLessEqual(hub.MAX_HANDSHAKES, 64)
 
     def test_认证后的大响应必须能读出来(self):
-        """二次复核 R1：64 KB 上限曾被误用到所有响应，反连模式下截图直接不可用。"""
+        """二次复核 R1：64 KB 上限曾被误用到所有响应，反连模式下截图直接不可用。
+
+        发送必须放到后台线程：Linux 的 socketpair 缓冲区只有 ~200 KB，
+        同步 `sendall` 300 KB 会在写满时阻塞，而读端还没开始读 —— 两边互等，
+        在 CI 上表现为整条流水线挂死（本地 Windows 缓冲区更大，一直没暴露）。
+        """
         import json as _json
+        import threading
+
         link = hub.Link(self.left, ("127.0.0.1", 7002))
         payload = _json.dumps({"id": "1", "ok": True, "base64": "A" * (300 * 1024)})
-        self.right.sendall(payload.encode() + b"\n")
+        sender = threading.Thread(
+            target=self.right.sendall, args=(payload.encode() + NL,), daemon=True)
+        sender.start()
         line = link._readline(5.0, hub.MAX_RESPONSE_BYTES)
+        sender.join(5.0)
         self.assertGreater(len(line), 64 * 1024)
         self.assertEqual(300 * 1024, len(_json.loads(line)["base64"]))
 
@@ -180,10 +190,16 @@ class LineGuardTest(unittest.TestCase):
 
     def test_握手仍按64KB卡住(self):
         """放开响应上限不能顺手把握手的防护也放开。"""
+        import threading
+
         link = hub.Link(self.left, ("127.0.0.1", 7003))
-        self.right.sendall(b"x" * (80 * 1024))
+        # 同样异步发送：换个平台缓冲区可能比 80 KB 小
+        sender = threading.Thread(
+            target=self.right.sendall, args=(b"x" * (80 * 1024),), daemon=True)
+        sender.start()
         with self.assertRaises(ConnectionError):
             link._readline(2.0)
+        sender.join(2.0)
 
 
 class LargeResponseTest(unittest.TestCase):
