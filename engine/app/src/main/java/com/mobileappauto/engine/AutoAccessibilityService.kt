@@ -76,7 +76,8 @@ class AutoAccessibilityService : AccessibilityService() {
 
             AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED -> {
                 val pkg = e.packageName?.toString()
-                val text = e.text?.joinToString(" ")?.take(200)
+                // e.text 在 API 30+ 声明为非空 List，多一个 ?. 是无效的（编译器会警告）
+                val text = e.text.joinToString(" ").take(200)
                 if (e.className?.toString()?.contains("Toast") == true) {
                     EventSink.toast(pkg, text)
                 } else {

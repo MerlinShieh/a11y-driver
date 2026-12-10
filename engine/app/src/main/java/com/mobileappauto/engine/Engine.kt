@@ -506,14 +506,12 @@ object Engine {
     ): OpResult {
         val started = System.currentTimeMillis()
         val deadline = started + timeoutMs
-        var last = if (wantPresent) "NOT_FOUND" else "STILL_PRESENT"
 
         while (true) {
             if (OpRegistry.isCancelled(opId)) return OpResult.fail("CANCELLED", System.currentTimeMillis() - started)
 
             val present = find(selector, 0, opId) != null
             if (present == wantPresent) return OpResult.ok(System.currentTimeMillis() - started)
-            last = if (wantPresent) "NOT_FOUND" else "STILL_PRESENT"
 
             if (System.currentTimeMillis() >= deadline) {
                 return OpResult.fail("TIMEOUT", System.currentTimeMillis() - started)

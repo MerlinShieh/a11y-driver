@@ -283,12 +283,13 @@ object Commands {
                 }
 
                 "shell" -> {
-                    val cmd = p.optString("cmd", "")
-                    if (cmd.isBlank()) {
+                    // 不要叫 cmd：会遮蔽外层 when(cmd) 的 `cmd`（编译器会警告）
+                    val shellCmd = p.optString("cmd", "")
+                    if (shellCmd.isBlank()) {
                         JSONObject().put("ok", false).put("error", "EMPTY_CMD")
                     } else {
                         val result = com.mobileappauto.engine.shell.ShellManager
-                            .exec(cmd, timeoutOf(p, 30_000L))
+                            .exec(shellCmd, timeoutOf(p, 30_000L))
                         val out = result.toJson()
                         // 失败时要给出错误码，否则上层只能看到 ok=false + 空 error（会显示 UNKNOWN）
                         if (!result.ok) {
