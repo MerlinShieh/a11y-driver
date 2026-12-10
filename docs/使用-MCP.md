@@ -165,7 +165,10 @@ python server/a11y_cli.py call android_device --json
 | `ACCESSIBILITY_NOT_READY` | 手机上先开启无障碍 |
 | `NOT_FOUND` | 先 `android_dump_hierarchy` 看实际文本 |
 | `SCROLL_TIMEOUT` | 加大 `maxSwipes`，或先 `android_wait_stable` |
-| `ENGINE_UNREACHABLE` | 引擎没跑 / 地址不对 / 令牌不对 |
+| `DEVICE_OFFLINE` | hub 在线但没有设备连上（与"连不上 hub"是两件事） |
+| `DEVICE_AMBIGUOUS` | 多台设备同名/同型号，改用 `install_id` 或地址 |
+| `HTTP_502` / `HTTP_503` | hub 或引擎侧网关错误，看 `structuredContent.message` |
+| `ENGINE_UNREACHABLE` | 只有**连接层**失败（拒绝连接 / DNS / 超时）才出现 |
 
 ---
 

@@ -510,6 +510,7 @@ paths:
   /v1/cancel:
     post:
       summary: 取消长任务
+      description: 控制类命令（cancel/ops/ping）走独立路径，线程池被长任务占满时依然可达。
       requestBody:
         content:
           application/json:
