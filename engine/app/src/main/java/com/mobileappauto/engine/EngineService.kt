@@ -75,14 +75,20 @@ class EngineService : Service() {
             return bytes.joinToString("") { "%02x".format(it) }
         }
 
-        /** 用户手动指定令牌；传空则恢复为随机生成 */
-        fun setToken(ctx: Context, value: String) {
+        /**
+         * 用户手动指定令牌；传空则恢复为随机生成。
+         *
+         * @return `false` 表示令牌太弱被拒绝（此时旧令牌保持不变）。
+         */
+        fun setToken(ctx: Context, value: String): Boolean {
             val t = value.trim()
             if (t.isEmpty()) {
                 prefs(ctx).edit().putString(KEY_TOKEN, randomToken()).apply()
-            } else {
-                prefs(ctx).edit().putString(KEY_TOKEN, t).apply()
+                return true
             }
+            if (TokenPolicy.validate(t) != null) return false
+            prefs(ctx).edit().putString(KEY_TOKEN, t).apply()
+            return true
         }
 
         fun port(ctx: Context): Int = prefs(ctx).getInt(KEY_PORT, DEFAULT_PORT)

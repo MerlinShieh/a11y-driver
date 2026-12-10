@@ -118,7 +118,7 @@ class MainActivity : Activity() {
             setText(EngineService.token(this@MainActivity))
             inputType = InputType.TYPE_CLASS_TEXT
             textSize = 15f
-            hint = "留空则自动生成"
+            hint = "至少 16 位；留空则自动生成"
         }
         root.addView(tokenInput)
 
@@ -308,8 +308,14 @@ class MainActivity : Activity() {
             EngineService.stop(this)
             pollHandler.postDelayed({ refresh() }, 500)
         } else {
+            val typed = tokenInput.text.toString()
+            val problem = TokenPolicy.validate(typed)
+            if (problem != null) {
+                android.widget.Toast.makeText(this, problem, android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
             Logx.i("UI", "用户启动引擎（模式 ${EngineService.mode(this)}）")
-            EngineService.setToken(this, tokenInput.text.toString())
+            EngineService.setToken(this, typed)
             pollCount = 0
             EngineService.start(this)
             pollHandler.postDelayed(pollTask, 500)
