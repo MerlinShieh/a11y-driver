@@ -2,6 +2,24 @@
 
 遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格；版本号遵循语义化。
 
+## [0.4.7] - 2026-12-10
+
+设备侧 Shizuku 通道的端到端验证（此前一直是「已编译未验证」的技术债）。装上 Shizuku 后第一个命令就失败，暴露了一个只有真机才能发现的兼容问题。
+
+### 修复
+
+- **Shizuku 下任何 shell 命令都在 5ms 内失败**（`exit=-1 kind=shizuku`，stderr 只有 `java.lang.IllegalArgumentException: process hasn't exited`）。根因不在我们的代码：`rikka.shizuku.ShizukuRemoteProcess` 只重写了无参 `waitFor()`，**没有重写** `Process.waitFor(long, TimeUnit)`，于是落回 JDK 的默认实现——它轮询 `exitValue()` 并**只捕获 `IllegalThreadStateException`**，而 Shizuku 抛的是 `IllegalArgumentException`，异常直接穿透，命令一次都没真正执行过。现在优先反射调用 Shizuku 自带的 `waitForTimeout(long, TimeUnit)`；拿不到时退回轮询 `alive()`；最后才用标准 `waitFor`。
+- 顺带修正读流顺序与异常路径：先起 stdout/stderr 读线程再等待退出（否则管道写满会让进程永不退），失败时保留已读到的输出而不是丢掉。
+
+### 变更
+
+- `docs/日志与排障.md` 新增「设备侧 shell 通道」一节：四条通道的 `kind` 对照、这个坑的症状与根因、Shizuku 身份取决于启动方式（无线调试 = shell/uid 2000，随 root 启动 = root/uid 0）、以及「装了 Shizuku 但 kind 仍是 none」的四步排查。
+- REQ-008「设备侧 shell 通道」状态从「已完成（未端到端验证）」改为「已完成（0.4.7 端到端验证）」，技术债表对应条目结案。
+
+### 测试
+
+- 新增 `ShizukuAwaitExitTest`（7 条）：三条等待路径各自覆盖、超时返回 null 而非抛栈、非零退出码原样返回、`alive()` 永真时按超时收尾、负数超时不下传。已做变异验证——把反射方法名改错，3 条立刻失败。
+
 ## [Unreleased]
 
 ### 修复
