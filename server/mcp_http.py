@@ -23,6 +23,8 @@ import json
 import logging
 import os
 import sys
+import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -55,6 +57,16 @@ DRAIN_HARD_CAP_BYTES = 2 * MAX_REQUEST_BYTES
 #: 读请求体的空闲上限（秒）。超时就带 `Connection: close` 结束，避免半截请求挂住线程。
 BODY_READ_TIMEOUT_S = 30.0
 
+#: 读请求体的**总时长**上限（秒）。只有空闲上限的话，对端每隔 29 秒滴一个字节
+#: 就能把线程占住近乎无限久（R13）。
+BODY_TOTAL_TIMEOUT_S = 60.0
+
+#: 鉴权之前最多排空多少请求体（字节）。未认证的对端不该让服务端为它分配 8 MB（R13）。
+PRE_AUTH_DRAIN_BYTES = 1 * 1024 * 1024
+
+#: 同时处理的 HTTP 请求上限。超出的直接 503，不排队（R13）。
+MAX_CONCURRENT_REQUESTS = 32
+
 
 #: JSON-RPC 错误码 → HTTP 状态（规范要求错误之外还要带对应 HTTP 码）
 ERROR_STATUS = {
@@ -82,6 +94,8 @@ class Config:
         self.token = token
         self.allow_origins = set(allow_origins) or set()
         self.ctx = ctx
+        #: 并发请求名额（R13）：每个请求线程都要先拿到它才读 body。
+        self.slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
 
 
 def origin_allowed(origin: str, extra: set[str]) -> bool:
@@ -137,51 +151,47 @@ def make_handler(config: Config):
 
         # ---------- 工具 ----------
 
-        def _read_body(self) -> tuple[bytes, str]:
-            """把请求体**先**读完，返回 `(内容, 问题码)`；问题码为空表示正常。
-
-            为什么必须先读再决定拒绝：提前拒绝（404 / 401 / 403）时如果把请求体留在接收缓冲里，
-            有两个后果——
-
-            1. 连接关闭时缓冲里还有未读数据，Windows 会发 **RST** 而不是 FIN，
-               客户端读响应时拿到 `ConnectionAbortedError`（实测单测偶发失败，客户端侧同样会偶发报错）。
-            2. HTTP/1.1 keep-alive 下，残留字节会被当成**下一个请求**的起始行，连接直接错位。
-
-            返回的问题码：`BAD_BODY`（长度非法 / 读超时 / 对端断开）、`TOO_LARGE`（超过上限）。
-            这两种情况都无法继续复用连接，调用方必须带 `Connection: close`。
-
-            超限时仍会把请求体读到硬上限 `DRAIN_HARD_CAP_BYTES` 再回 413：直接关连接的话，
-            客户端还在写、读不到 413 而会拿到 RST。超过硬上限就只有关连接（规范允许），
-            这种请求体下客户端可能读不到响应——所以硬上限取 2 倍，给「略超限」留足余量。
-            """
+        def _declared_length(self) -> int | None:
+            """`Content-Length`：缺失视为 0，非法或负数返回 None。"""
+            raw = self.headers.get("Content-Length")
+            if raw is None:
+                return 0
             try:
-                length = int(self.headers.get("Content-Length") or 0)
+                length = int(raw)
             except ValueError:
-                return b"", "BAD_BODY"
-            if length < 0:
-                return b"", "BAD_BODY"
-            if length == 0:
-                return b"", ""
+                return None
+            return length if length >= 0 else None
 
-            keep = length <= MAX_REQUEST_BYTES
-            limit = length if keep else min(length, DRAIN_HARD_CAP_BYTES)
+        def _read_stream(self, limit: int, keep: bool, budget: float) -> tuple[bytes, str]:
+            """从连接读 `limit` 字节；`keep=False` 时只丢弃不缓存。
+
+            两个超时同时生效：单次读的空闲上限 `BODY_READ_TIMEOUT_S`，以及整个 body 的
+            总时长上限 `budget`（R13：只有空闲上限的话，慢速滴流能无限期占住线程）。
+
+            返回的问题码：`BAD_BODY`（长度非法 / 对端断开）、`TIMEOUT`（超时）。
+            """
             previous = None
+            chunks: list[bytes] = []
+            remaining = limit
+            deadline = time.monotonic() + budget
             try:
                 previous = self.connection.gettimeout()
-                self.connection.settimeout(BODY_READ_TIMEOUT_S)
-                chunks = []
-                remaining = limit
                 while remaining > 0:
-                    # read1：有多少返回多少；read 会等凑满才返回，超时那刻已到手的字节会被吞掉
-                    chunk = self.rfile.read1(min(65536, remaining))
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        return b"", "TIMEOUT"
+                    self.connection.settimeout(min(BODY_READ_TIMEOUT_S, left))
+                    try:
+                        # read1：有多少返回多少；read 会等凑满才返回，超时那刻已到手的字节会被吞掉
+                        chunk = self.rfile.read1(min(65536, remaining))
+                    except TimeoutError:
+                        # socket.timeout 在 3.10+ 就是 TimeoutError；到这里必然是超时（空闲或总时长）
+                        return b"", "TIMEOUT"
                     if not chunk:
                         return b"", "BAD_BODY"
                     if keep:
                         chunks.append(chunk)
                     remaining -= len(chunk)
-                if not keep:
-                    return b"", "TOO_LARGE"
-                return b"".join(chunks), ""
             except (OSError, ValueError):
                 return b"", "BAD_BODY"
             finally:
@@ -190,11 +200,65 @@ def make_handler(config: Config):
                         self.connection.settimeout(previous)
                     except OSError:
                         pass
+            if keep:
+                return b"".join(chunks), ""
+            return b"", ""
+
+        def _read_body(self) -> tuple[bytes, str]:
+            """**已通过鉴权**后完整缓存请求体，返回 `(内容, 问题码)`；问题码为空表示正常。
+
+            返回的问题码：`BAD_BODY`（长度非法 / 对端断开）、`TIMEOUT`（超时）、
+            `TOO_LARGE`（超过 `MAX_REQUEST_BYTES`）。这三种情况都无法继续复用连接，
+            调用方必须带 `Connection: close`。
+
+            超限时仍会把请求体读到硬上限 `DRAIN_HARD_CAP_BYTES` 再回 413：直接关连接的话，
+            客户端还在写、读不到 413 而会拿到 RST。超过硬上限就只有关连接（规范允许），
+            这种请求体下客户端可能读不到响应——所以硬上限取 2 倍，给「略超限」留足余量。
+            """
+            length = self._declared_length()
+            if length is None:
+                return b"", "BAD_BODY"
+            if length == 0:
+                return b"", ""
+            if length <= MAX_REQUEST_BYTES:
+                return self._read_stream(length, True, BODY_TOTAL_TIMEOUT_S)
+            _, problem = self._read_stream(min(length, DRAIN_HARD_CAP_BYTES), False,
+                                           BODY_TOTAL_TIMEOUT_S)
+            return b"", problem or "TOO_LARGE"
+
+        def _drain_body(self) -> bool:
+            """鉴权失败时的排空：读掉请求体但**不缓存**，返回 False 表示读不完。
+
+            R13：拒绝一个未认证的请求之前，没必要为它分配 8 MB 内存。超过
+            `PRE_AUTH_DRAIN_BYTES` 或 chunked 编码就无法保证对齐，只能关连接。
+            """
+            if self.headers.get("Transfer-Encoding"):
+                return False
+            length = self._declared_length()
+            if length is None:
+                return False
+            if length == 0:
+                return True
+            _, problem = self._read_stream(min(length, PRE_AUTH_DRAIN_BYTES), False,
+                                           BODY_TOTAL_TIMEOUT_S)
+            return problem == "" and length <= PRE_AUTH_DRAIN_BYTES
+
+        def _reject(self, status: int, payload: dict) -> None:
+            """还没读 body 就要拒绝：先做不缓存的排空，读不完就明确关连接。
+
+            直接回 401/403/404 而不读请求体，会让 Windows 发 RST，并让 keep-alive 连接错位；
+            但为了拒绝一个未认证请求就缓存 8 MB 也不合理（R13），所以这里用有上限的排空。
+            """
+            drained = self._drain_body()
+            if not drained:
+                self.close_connection = True
+            self._json(status, payload,
+                       extra_headers=None if drained else {"Connection": "close"})
 
         def _body_problem(self, problem: str) -> None:
             """请求体读不完：回错误并明确关连接（残留字节会让后续请求错位）。"""
             self.close_connection = True
-            status = 413 if problem == "TOO_LARGE" else 400
+            status = {"TOO_LARGE": 413, "TIMEOUT": 408}.get(problem, 400)
             self._json(status, {"ok": False, "error": problem,
                                 "hint": "请求体读不完或超过上限，连接已关闭",
                                 "maxRequestBytes": MAX_REQUEST_BYTES},
@@ -232,42 +296,51 @@ def make_handler(config: Config):
         # ---------- 路由 ----------
 
         def do_GET(self):
-            # GET/DELETE 不带请求体，但仍然要读掉——否则 keep-alive 下残留字节会被当成下一个请求
-            _, problem = self._read_body()
-            if problem:
-                self._body_problem(problem)
-                return
+            # GET/DELETE 不带请求体；但 keep-alive 下若有残留字节必须处理掉再回，
+            # 否则会被当成下一个请求的起始行（见 _reject）。
             # 规范已删除 GET 流端点；打到 MCP 端点上应回 405
             if urllib.parse.urlparse(self.path).path == config.path:
-                self._json(405, {"ok": False, "error": "METHOD_NOT_ALLOWED",
-                                 "hint": "MCP 端点是单端点 POST"})
+                self._reject(405, {"ok": False, "error": "METHOD_NOT_ALLOWED",
+                                   "hint": "MCP 端点是单端点 POST"})
                 return
-            self._json(404, {"ok": False, "error": "NO_ROUTE"})
+            self._reject(404, {"ok": False, "error": "NO_ROUTE"})
 
         do_DELETE = do_GET
 
         def do_POST(self):
-            # 先把请求体读完再决定是否拒绝：提前拒绝时残留的请求体会让 Windows 发 RST，
-            # 也会让 keep-alive 连接错位（见 _read_body 的说明）。
-            raw, problem = self._read_body()
-            if problem:
-                self._body_problem(problem)
+            # R13：先占并发名额再读 body。满了直接 503，不排队——过载时保容量比保请求重要。
+            if not config.slots.acquire(blocking=False):
+                self.close_connection = True
+                self._json(503, {"ok": False, "error": "TOO_MANY_REQUESTS",
+                                 "hint": f"同时最多 {MAX_CONCURRENT_REQUESTS} 个请求，请稍后重试"},
+                           extra_headers={"Connection": "close"})
                 return
+            try:
+                self._post()
+            finally:
+                config.slots.release()
 
+        def _post(self):
+            # R13：鉴权放在读 body **之前**，且拒绝分支只做有上限的不缓存排空（_reject）。
             if urllib.parse.urlparse(self.path).path != config.path:
-                self._json(404, {"ok": False, "error": "NO_ROUTE"})
+                self._reject(404, {"ok": False, "error": "NO_ROUTE"})
                 return
 
             if config.token:
                 auth = self.headers.get("Authorization", "")
                 if auth != f"Bearer {config.token}":
-                    self._json(401, {"ok": False, "error": "UNAUTHORIZED"})
+                    self._reject(401, {"ok": False, "error": "UNAUTHORIZED"})
                     return
 
             origin = self.headers.get("Origin", "")
             if not origin_allowed(origin, config.allow_origins):
                 log.warning("拒绝来源不明的 Origin：%s", origin)
-                self._json(403, {"ok": False, "error": "ORIGIN_NOT_ALLOWED"})
+                self._reject(403, {"ok": False, "error": "ORIGIN_NOT_ALLOWED"})
+                return
+
+            raw, problem = self._read_body()
+            if problem:
+                self._body_problem(problem)
                 return
 
             try:

@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -286,6 +287,74 @@ class EarlyRejectBodyTest(ServerCase):
             self.assertEqual(413, exc.code)
             self.assertEqual("close", exc.headers.get("Connection", "").lower())
             self.assertEqual("TOO_LARGE", json.loads(exc.read())["error"])
+
+
+class BodyGuardTest(ServerCase):
+    """R13：鉴权在读 body 之前、排空有上限、请求体有总时长、并发有上限。"""
+
+    def test_未认证的大请求体只排空不缓存(self):
+        """超过排空上限的未认证请求：仍回 401，并明确关连接（残留字节无法对齐）。"""
+        data = b"x" * (mcp_http.PRE_AUTH_DRAIN_BYTES + 64 * 1024)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            conn.request("POST", "/mcp", body=data, headers={
+                "Content-Length": str(len(data)),
+                "MCP-Protocol-Version": proto.MODERN,
+            })
+            resp = conn.getresponse()
+            self.assertEqual(401, resp.status)
+            self.assertEqual("close", resp.headers.get("Connection", "").lower())
+            self.assertEqual("UNAUTHORIZED", json.loads(resp.read())["error"])
+        finally:
+            conn.close()
+
+    def test_请求体总时长超限回408(self):
+        """慢速滴流：30 秒空闲超时抓不到，总时长上限必须兜住（R13）。"""
+        old = mcp_http.BODY_TOTAL_TIMEOUT_S
+        mcp_http.BODY_TOTAL_TIMEOUT_S = 0.6
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                conn.putrequest("POST", "/mcp")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Authorization", f"Bearer {self.config_token}")
+                conn.putheader("MCP-Protocol-Version", proto.MODERN)
+                conn.putheader("Content-Length", "100")
+                conn.endheaders()
+                conn.send(b"xx")          # 只发 2 字节，然后停住
+                time.sleep(0.9)           # 超过 0.6s 的总时长预算
+                resp = conn.getresponse()
+                self.assertEqual(408, resp.status)
+                self.assertEqual("TIMEOUT", json.loads(resp.read())["error"])
+            finally:
+                conn.close()
+        finally:
+            mcp_http.BODY_TOTAL_TIMEOUT_S = old
+
+    def test_并发名额满时回503(self):
+        """名额被占满：新请求不排队，直接 503 + 关连接（否则线程会被挂住）。"""
+        slots = self.config.slots
+        for _ in range(mcp_http.MAX_CONCURRENT_REQUESTS):
+            slots.acquire(blocking=False)
+        try:
+            data = json.dumps(list_body()).encode()
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                conn.request("POST", "/mcp", body=data, headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {self.config_token}",
+                    "MCP-Protocol-Version": proto.MODERN,
+                    "Mcp-Method": "tools/list",
+                    "Content-Length": str(len(data)),
+                })
+                resp = conn.getresponse()
+                self.assertEqual(503, resp.status)
+                self.assertEqual("TOO_MANY_REQUESTS", json.loads(resp.read())["error"])
+            finally:
+                conn.close()
+        finally:
+            for _ in range(mcp_http.MAX_CONCURRENT_REQUESTS):
+                slots.release()
 
 
 class OriginHelperTest(unittest.TestCase):
