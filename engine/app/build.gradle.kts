@@ -20,8 +20,8 @@ android {
         applicationId = "com.mobileappauto.engine"
         minSdk = 30
         targetSdk = 34
-        versionCode = 13
-        versionName = "0.4.8"
+        versionCode = 14
+        versionName = "0.4.9"
     }
 
     signingConfigs {

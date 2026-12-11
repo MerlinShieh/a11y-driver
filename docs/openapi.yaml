@@ -483,6 +483,10 @@ paths:
   /v1/shell:
     post:
       summary: 执行 shell（设备侧 Shizuku/root 或编排器 ADB）
+      description: >-
+        两种通道的限流参数不同：设备侧引擎按 `maxChars`（字符）截断，编排器走 ADB 时按
+        `maxBytes`（字节）截断；同时传两个时各自生效（R17）。响应里 `truncated` 表示是否
+        被截断，`cancelled` 表示是否因取消而中止，`droppedChars` 是被截掉的字符数。
       requestBody:
         content:
           application/json:
@@ -492,6 +496,12 @@ paths:
               properties:
                 cmd: {type: string}
                 timeoutMs: {type: integer, default: 30000}
+                maxChars:
+                  type: integer
+                  description: 设备侧最多保留多少字符（1024~4194304，默认 65536）
+                maxBytes:
+                  type: integer
+                  description: 编排器走 ADB 时最多保留多少字节（1024~4194304，默认 65536）
       responses:
         '200':
           description: 执行结果
@@ -504,8 +514,20 @@ paths:
                   exitCode: {type: integer}
                   stdout: {type: string}
                   stderr: {type: string}
-                  kind: {type: string}
+                  kind: {type: string, enum: [adb, shizuku, root]}
                   elapsedMs: {type: integer}
+                  truncated:
+                    type: boolean
+                    description: stdout 或 stderr 是否被截断
+                  stdoutBytes: {type: integer, description: 截断前的字节数}
+                  stderrBytes: {type: integer}
+                  maxBytes: {type: integer, description: 实际生效的字节上限}
+                  cancelled:
+                    type: boolean
+                    description: 是否因 `/v1/cancel` 而中止（ADB 通道恒为 false）
+                  droppedChars:
+                    type: integer
+                    description: 被截掉的字符数（与引擎侧 ShellResult 同名同义）
 
   /v1/cancel:
     post:
@@ -667,6 +689,10 @@ paths:
         - name: offset
           in: query
           schema: {type: integer, default: 0, minimum: 0}
+        - name: prefixSha256
+          in: query
+          description: 续传校验：本地文件前 `offset` 字节的 sha256（0.4.9 起）。设备侧用 `head -c offset | sha256sum` 比对
+          schema: {type: string, pattern: '^[0-9a-f]{64}$'}
         - name: mode
           in: query
           description: 上传后 chmod 的八进制权限（3~4 位）

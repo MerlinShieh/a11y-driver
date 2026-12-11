@@ -169,6 +169,10 @@ python server/a11y_cli.py push .\big.zip /sdcard/Download/big.zip --offset 60000
 ```
 
 请求体就是文件内容（不包 multipart），文件对象流式发，不整段进内存；单次上限 512 MB。
+`--offset` 续传时 CLI 会自动算本地前 `offset` 字节的 sha256 一并发过去，编排器再用设备侧
+`head -c <offset> | sha256sum` 比对——两边前缀对不上就回 `PREFIX_MISMATCH`（409），
+不会把「设备上恰好同样大小的另一个文件」拼成损坏文件。
+
 `--verify` 只支持整文件上传；续传后请用 `stat --hash` 核对。
 
 #### `pull` — 下载设备文件到本地
@@ -245,6 +249,8 @@ if ($LASTEXITCODE -ne 0) { Write-Host "控件没找到，退出码 $LASTEXITCODE
 | `ADB_UNAVAILABLE` / `LOGCAT_UNAVAILABLE` | 编排器没启用 ADB | 去掉编排器的 `--no-adb`，并确认 PC 上有 adb |
 | `TOO_LARGE` | 单次上传超过 512 MB | 拆成多次 `push --offset` 续传 |
 | `OFFSET_MISMATCH` | 续传时设备上的文件对不上 | 先 `stat` 看实际大小，再传正确的 `--offset` |
+| `PREFIX_MISMATCH` / `PREFIX_UNVERIFIABLE` | 续传时远端前缀和本地不一致 / 算不出前缀摘要 | 删掉设备侧文件从 `--offset 0` 重传 |
+| `LOGCAT_BUSY` | 同时在看的日志流已有 4 条 | 关掉别的 `logcat-stream`，过一会儿重试 |
 | `SIZE_MISMATCH` / `VERIFY_FAILED` | 传上去的大小或哈希对不上 | 重传；确认设备剩余空间与目标路径可写 |
 | `SHORT_BODY` / `BODY_TIMEOUT` | 请求体没发完 / 60 秒没有进展 | 检查网络；大文件走局域网直连而不是经过代理 |
 | `FILE_NOT_FOUND` / `IS_A_DIRECTORY` / `RANGE_NOT_SATISFIABLE` | 下载的路径或片段不合法 | `stat` 确认路径与大小 |

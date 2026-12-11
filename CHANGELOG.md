@@ -2,6 +2,42 @@
 
 遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 风格；版本号遵循语义化。
 
+## [0.4.9] - 2026-12-11
+
+第六次复核（`docs/复查报告-2026-12-09.md` §6.8）提出的 R12–R18 与「其他小项」全部收掉。这一批问题的共同点不是写错，
+而是**同一个约定在两条通道上各写了一份**：超时、限流、拒绝时机、续传校验，每一处都只对其中一条通道成立。
+
+### 修复
+
+- **慢命令 60 秒的承诺对编排器与 CLI/MCP 不成立（R12）**。`timeout_for()` 只认裸路由名 `shell`，编排器传的是完整路径
+  `/v1/shell`、CLI/MCP 传的是工具名 `android_shell`，都匹配不上，于是全都落到快命令的 25 秒。现在 `normalize_command()`
+  统一归一化（去查询串、取路径末段、去 `android_` 前缀、查工具别名），五种写法都归到同一档。
+- **MCP HTTP 先读 body 再判身份（R13）**。未认证对端也能让服务端预分配 8 MB；现在先做路径 / 令牌 / Origin 判定，
+  未认证的请求体只按 1 MB 上限「读掉不缓存」，并给 body 读加 60 秒总时长上限（408 `TIMEOUT`）、并发 32 个上限
+  （503 `TOO_MANY_REQUESTS`，不排队）。
+- **`/v1/logcat` 缺参数校验（R15）**。`lines` 传 `abc` 或 `-1` 会直接抛异常变成 500；`maxBytes` 也不夹取。
+  现在非法参数回 400 `BAD_ARGS`，`lines` 夹在 `0~100000`，`maxBytes` 走 `clamp_output_limit`，输出同样按字节截断并回写
+  `truncated` / `stdoutBytes` / `maxBytes`。
+- **日志流没有并发上限（小项）**。每条流占一个线程并持续拉起 `adb logcat`；现在最多 4 条，满了直接 503 `LOGCAT_BUSY`，
+  不排队（排队只会让调用方以为「卡住了」）。
+- **`level` 用子串判断（R16）**。`level=IE` 这类多字符值会被当成合法值拼进 filterspec；现在必须单字符。
+- **`/v1/shell` 两条通道的限流口径不一致（R17）**。编排器只认 `maxBytes`，而设备侧只认 `maxChars`，同一个脚本换通道效果就变。
+  现在两个都接受（`maxBytes` 优先），响应也补齐设备侧已有的 `cancelled` / `droppedChars`。
+- **续传不校验远端前缀（小项）**。此前只比大小：设备上躺着一个「同样大小但内容不同」的文件，续传会拼出损坏文件且静默成功。
+  现在 `prefixSha256` 可选：编排器用设备侧 `head -c <offset> | sha256sum` 比对，不一致回 409 `PREFIX_MISMATCH`，
+  算不出摘要回 409 `PREFIX_UNVERIFIABLE`（算不出来就当校验失败，而不是放过）；CLI `push --offset` 自动带上本地前缀摘要。
+- **取消位的两层注册（Android，小项）**。`OpRegistry.begin` 用 `putIfAbsent` 后，内层先结束会把外层还在用的取消位删掉；
+  改为引用计数，最后一层结束才清理。
+- **未闭合的 OSC 序列会被当成正文输出（Android，小项）**。流结束时 `AnsiFilter` 把残留内容吐了出来，OSC 承载的是窗口标题、
+  超链接地址，不是可见文本；现在 `flush()` 直接丢弃未闭合部分并复位状态。
+
+### 文档
+
+- `docs/接口文档.md`：§2.2 补 `maxChars`/`cancelled`/`droppedChars` 与 `timeoutMs` 语义修正；§2.8 补 `LOGCAT_BUSY`；
+  §2.9 补 `prefixSha256` 与两个 409 错误码。
+- `docs/使用-CLI.md` / `docs/使用-MCP.md`：补 `PREFIX_MISMATCH` / `PREFIX_UNVERIFIABLE` / `LOGCAT_BUSY` / `408 TIMEOUT` / `503 TOO_MANY_REQUESTS`。
+- `docs/openapi.yaml`：`/v1/shell` 补两个上限参数与 `cancelled`/`droppedChars` 响应字段、`kind` 枚举。
+
 ## [0.4.8] - 2026-12-10
 
 界面上的 shell 控制台从「能跑」补到「能用」：大输出不再把 App 撑崩，长命令能中途停止，完整内容点开再看。
