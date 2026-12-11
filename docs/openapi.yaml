@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: A11y Driver 执行引擎接口
-  version: v1.0
+  version: v1.1
   description: |
     手机端无障碍执行引擎 + PC 侧编排器。人读版本见 `docs/接口文档.md`。
     所有接口需 `X-Auth-Token`；时间单位为毫秒；坐标单位为像素。
@@ -588,6 +588,239 @@ paths:
                   lines:
                     type: array
                     items: {type: string}
+
+  /v1/logcat/stream:
+    get:
+      summary: 实时设备日志流（仅编排器，SSE）
+      description: |
+        `text/event-stream`，无 `Content-Length`，靠关连接结束。事件：
+        `backlog`（先补的历史行）、`line`（实时行）、`error`、`end`（收尾摘要）。
+        实现是每 0.3s 跑一次 `logcat -d [-T 游标]`（logcat 输出是块缓冲的，
+        长驻进程读不到实时行）。设备安静时每 15s 发一行 `: ping` 保活。
+        客户端断开时编排器会杀掉 adb 子进程。
+      parameters:
+        - name: format
+          in: query
+          description: 'logcat -v 的格式'
+          schema:
+            type: string
+            default: threadtime
+            enum: [brief, long, process, raw, tag, thread, threadtime, time]
+        - name: buffer
+          in: query
+          description: 'logcat -b，逗号分隔'
+          schema: {type: string}
+        - name: tag
+          in: query
+          description: 只看这个 tag（内部自动补 `*:S`）
+          schema: {type: string, maxLength: 128}
+        - name: level
+          in: query
+          schema: {type: string, enum: [V, D, I, W, E, F]}
+        - name: filter
+          in: query
+          description: 'logcat -e 的正则，不能以 - 开头'
+          schema: {type: string, maxLength: 512}
+        - name: lines
+          in: query
+          description: 先补多少历史行，0=不补
+          schema: {type: integer, default: 0, minimum: 0, maximum: 100000}
+        - name: maxLines
+          in: query
+          description: 实时行数上限，0=不限
+          schema: {type: integer, default: 0, minimum: 0, maximum: 1000000}
+        - name: durationMs
+          in: query
+          description: 最长持续时间，0=不限
+          schema: {type: integer, default: 0, minimum: 0, maximum: 86400000}
+      responses:
+        '200':
+          description: SSE 流
+          content:
+            text/event-stream:
+              schema: {type: string}
+        '400':
+          description: 参数不合法（BAD_ARGS）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: 没有 ADB（LOGCAT_UNAVAILABLE）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+
+  /v1/file/push:
+    post:
+      summary: 上传文件到设备（仅编排器）
+      description: |
+        请求体**就是**文件内容，不包 multipart，必须带 `Content-Length`（不支持 chunked）。
+        `offset>0` 为续传：body 从第 offset 字节开始，设备侧先 `truncate -s offset`
+        再把分块追加上去。`verify=1` 只支持整文件上传。
+        body 60 秒没有任何进展会回 408 BODY_TIMEOUT 并断开连接。
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: 设备侧路径（≤4096，不能含换行/NUL）
+          schema: {type: string}
+        - name: offset
+          in: query
+          schema: {type: integer, default: 0, minimum: 0}
+        - name: mode
+          in: query
+          description: 上传后 chmod 的八进制权限（3~4 位）
+          schema: {type: string, pattern: '^[0-7]{3,4}$'}
+        - name: verify
+          in: query
+          description: 上传后在设备侧算 sha256 核对
+          schema: {type: boolean, default: false}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Ok'
+                  - type: object
+                    properties:
+                      path: {type: string}
+                      bytes: {type: integer}
+                      offset: {type: integer}
+                      size: {type: integer}
+                      sha256: {type: string, description: PC 侧算的}
+                      elapsedMs: {type: integer}
+                      kind: {type: string, enum: [adb-push, append]}
+                      deviceSha256: {type: string, description: 仅 verify=1}
+                      verified: {type: boolean, description: 仅 verify=1}
+        '400':
+          description: 参数不合法 / chunked / SHORT_BODY
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '408':
+          description: body 卡住（BODY_TIMEOUT）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409':
+          description: 续传时设备上的文件对不上（OFFSET_MISMATCH）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '413':
+          description: 超过 512 MB（TOO_LARGE）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '502':
+          description: PUSH_FAILED / SIZE_MISMATCH / VERIFY_FAILED
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: 没有 ADB（ADB_UNAVAILABLE）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+
+  /v1/file/pull:
+    get:
+      summary: 下载设备文件（仅编排器）
+      description: |
+        响应体就是文件内容（`application/octet-stream`），可按 `offset`/`length` 取片段。
+        响应头只放数字：`X-File-Size`、`X-File-Offset`、`X-File-Length`。
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: {type: string}
+        - name: offset
+          in: query
+          schema: {type: integer, default: 0, minimum: 0}
+        - name: length
+          in: query
+          description: 取多少字节，0=到文件尾
+          schema: {type: integer, default: 0, minimum: 0}
+      responses:
+        '200':
+          description: 文件内容
+          headers:
+            X-File-Size: {schema: {type: integer}}
+            X-File-Offset: {schema: {type: integer}}
+            X-File-Length: {schema: {type: integer}}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '400':
+          description: 参数不合法 / IS_A_DIRECTORY
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '404':
+          description: FILE_NOT_FOUND
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '416':
+          description: offset 超过文件大小（RANGE_NOT_SATISFIABLE）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: 没有 ADB（ADB_UNAVAILABLE）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+
+  /v1/file/stat:
+    get:
+      summary: 查看设备文件（仅编排器）
+      description: |
+        不存在不是错误：`exists:false` + `error` 里带 stat 的 stderr（404 留给 pull）。
+        `hash=1` 时在设备侧算 sha256（目录不算）。
+      parameters:
+        - name: path
+          in: query
+          required: true
+          schema: {type: string}
+        - name: hash
+          in: query
+          schema: {type: boolean, default: false}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Ok'
+                  - type: object
+                    properties:
+                      path: {type: string}
+                      exists: {type: boolean}
+                      size: {type: integer}
+                      mode: {type: string}
+                      type: {type: string}
+                      mtime: {type: integer}
+                      error: {type: string}
+                      sha256: {type: string, description: 仅 hash=1}
+        '400':
+          description: 参数不合法
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '503':
+          description: 没有 ADB（ADB_UNAVAILABLE）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
 
 components:
   securitySchemes:

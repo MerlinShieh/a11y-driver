@@ -37,11 +37,26 @@ export A11Y_TOKEN=<令牌>
 
 也可以每次显式传：`--url ... --token ...`。**不要把令牌写进脚本或提交到仓库。**
 
+**走 PC 编排器的四个子命令**（`logcat-stream` / `push` / `pull` / `stat`）用的是另一组地址：
+
+```bash
+# Windows PowerShell
+$env:A11Y_PC_URL   = "http://127.0.0.1:7920"   # 编排器地址，也可用 --pc-url
+$env:A11Y_PC_TOKEN = "<令牌>"                  # 没设 A11Y_TOKEN 时用这个
+
+# Linux / macOS
+export A11Y_PC_URL=http://127.0.0.1:7920
+export A11Y_PC_TOKEN=<令牌>
+```
+
+令牌取值顺序：`--token` → `A11Y_TOKEN` → `A11Y_PC_TOKEN`（编排器和引擎用**同一把**令牌）。
+`A11Y_PC_URL` 不设时默认 `http://127.0.0.1:7920`。这四个命令需要 PC 上有 adb。
+
 > **地址填哪个？** 手机界面上把监听地址切成「仅本机」时，局域网 IP 就连不上了，需要先 `adb forward tcp:7912 tcp:7912`，然后用 `http://127.0.0.1:7912`（令牌不变）。默认「全部网络」时直连手机 IP 即可，但明文 HTTP 意味着同网段可以嗅探令牌与截图，见 [README 安全提示](../README.md#安全提示)。
 
 ---
 
-## 3. 五个子命令
+## 3. 子命令
 
 ### `list` — 看有哪些工具
 
@@ -110,6 +125,72 @@ python server/a11y_cli.py raw POST /v1/global --action back
 
 不校验 schema，直接打到 REST 端点。**只用于调试**：它绕过了工具层的约束，正式流程请用 `call`。
 
+### 走 PC 编排器的四个（需要 adb）
+
+这四个不打手机引擎，而是打 PC 侧编排器（默认 `http://127.0.0.1:7920`），底层是 ADB：
+`logcat-stream` → `GET /v1/logcat/stream`（SSE），`push` / `pull` / `stat` → `/v1/file/*`。
+端点细节见 [接口文档](./接口文档.md) §2.8 ~ §2.11。
+
+#### `logcat-stream` — 实时设备日志
+
+```bash
+# 先补 200 行历史，然后一直跟（Ctrl-C 结束）
+python server/a11y_cli.py logcat-stream --lines 200
+
+# 只看某个 tag 的警告以上，最多跟 60 秒
+python server/a11y_cli.py logcat-stream --tag ActivityManager --level W --duration-ms 60000
+
+# 机器可读：每行一个 JSON 帧（{"event": "line", "data": "..."}）
+python server/a11y_cli.py --json logcat-stream --lines 0 --max-lines 100
+```
+
+| 参数 | 说明 |
+|---|---|
+| `--lines` | 先补多少行历史（0 = 不补） |
+| `--max-lines` | 实时行数上限（0 = 不限） |
+| `--duration-ms` | 最长持续多久（0 = 不限） |
+| `--tag` / `--level` | 只看某个 tag、某个级别以上（`V/D/I/W/E/F`） |
+| `--filter` | `logcat -e` 的正则 |
+| `--buffer` | `main,system,crash,events` |
+| `--format` | `logcat -v` 的格式，默认 `threadtime` |
+
+收尾摘要打到 stderr：`[流结束] {"ok": true, "reason": "duration", "lines": 8, "backlog": 2, "elapsedMs": 2000}`。
+Ctrl-C 断开时编排器会杀掉 adb logcat 子进程，不会让设备空转。
+参数写错（例如 `--level X`）会直接回 `400 BAD_ARGS` 并说明合法取值，不会静默按默认值跑。
+
+#### `push` — 上传本地文件到设备
+
+```bash
+# 整文件上传，顺手 chmod 并核对 sha256
+python server/a11y_cli.py push .\app.apk /data/local/tmp/app.apk --mode 644 --verify
+
+# 续传：设备上已经有 600000 字节，本地也从第 600000 字节开始发
+python server/a11y_cli.py push .\big.zip /sdcard/Download/big.zip --offset 600000
+```
+
+请求体就是文件内容（不包 multipart），文件对象流式发，不整段进内存；单次上限 512 MB。
+`--verify` 只支持整文件上传；续传后请用 `stat --hash` 核对。
+
+#### `pull` — 下载设备文件到本地
+
+```bash
+python server/a11y_cli.py pull /sdcard/Download/log.txt .\log.txt
+
+# 只取开头 1 MB
+python server/a11y_cli.py pull /sdcard/Download/big.zip .\head.bin --offset 0 --length 1048576
+```
+
+按 256 KB 块写盘；长度对不上（短读）会报错并以退出码 1 结束，不会留下「看起来成功」的半个文件。
+
+#### `stat` — 查看设备文件
+
+```bash
+python server/a11y_cli.py stat /sdcard/Download/big.zip --hash
+```
+
+不存在**不是**错误：返回 `exists: false`，并在 stderr 提示「设备上没有这个文件」（退出码仍是 0）。
+`--hash` 顺便在设备侧算 sha256。
+
 ---
 
 ## 4. 参数规则（照这个写就不会错）
@@ -142,6 +223,9 @@ python server/a11y_cli.py raw POST /v1/global --action back
 | `2` | 参数错误（拼错、缺必填、类型不对） |
 | `3` | 连不上引擎（地址/令牌/网络问题） |
 
+`logcat-stream` / `push` / `pull` / `stat` 用同一套退出码：`1` = 编排器回了 HTTP 错误或下载短读，
+`2` = 本地文件不存在 / `--offset` 越界，`3` = 连不上编排器（`A11Y_PC_URL` 不对或编排器没启动）。
+
 ```powershell
 python server/a11y_cli.py call android_find --selector-text 设置
 if ($LASTEXITCODE -ne 0) { Write-Host "控件没找到，退出码 $LASTEXITCODE" }
@@ -158,6 +242,12 @@ if ($LASTEXITCODE -ne 0) { Write-Host "控件没找到，退出码 $LASTEXITCODE
 | `UNAUTHORIZED` | 令牌不对 | 核对界面上的令牌 |
 | `SCROLL_TIMEOUT` | 滚动到底也没找到 | 加大 `--max-swipes`，或先 `android_wait_stable` |
 | `TIMEOUT` | 等待超时 | 加大 `--timeout-ms` |
+| `ADB_UNAVAILABLE` / `LOGCAT_UNAVAILABLE` | 编排器没启用 ADB | 去掉编排器的 `--no-adb`，并确认 PC 上有 adb |
+| `TOO_LARGE` | 单次上传超过 512 MB | 拆成多次 `push --offset` 续传 |
+| `OFFSET_MISMATCH` | 续传时设备上的文件对不上 | 先 `stat` 看实际大小，再传正确的 `--offset` |
+| `SIZE_MISMATCH` / `VERIFY_FAILED` | 传上去的大小或哈希对不上 | 重传；确认设备剩余空间与目标路径可写 |
+| `SHORT_BODY` / `BODY_TIMEOUT` | 请求体没发完 / 60 秒没有进展 | 检查网络；大文件走局域网直连而不是经过代理 |
+| `FILE_NOT_FOUND` / `IS_A_DIRECTORY` / `RANGE_NOT_SATISFIABLE` | 下载的路径或片段不合法 | `stat` 确认路径与大小 |
 
 连不上时先测最轻的：
 
@@ -185,7 +275,7 @@ python server/a11y_cli.py call android_click --selector-text 设置 --device 127
 
 - **别名**，例如 `127.0.0.1:5557`（反连模式下先用 `/v1/devices/bind` 绑一次，之后一直有效）
 - `install_id`（32 位十六进制，最稳）
-- 设备型号（同型号多台时会命中第一台，不推荐）
+- 设备型号（同型号多台会报 `DEVICE_AMBIGUOUS`，设备农场不要用）
 
 不传 `--device` 时：只有一台在线就走它；多台在线会明确报错而不是随便挑：
 
