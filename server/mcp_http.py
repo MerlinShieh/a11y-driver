@@ -46,6 +46,15 @@ LOCAL_ORIGINS = {
     "https://localhost", "https://127.0.0.1",
 }
 
+#: 单个请求体上限。MCP 请求都是 JSON-RPC（截图是**响应**不是请求），正常只有几 KB。
+MAX_REQUEST_BYTES = 8 * 1024 * 1024
+
+#: 超限请求体最多读掉多少再回 413（见 Handler._read_body）。超过它就只有关连接。
+DRAIN_HARD_CAP_BYTES = 2 * MAX_REQUEST_BYTES
+
+#: 读请求体的空闲上限（秒）。超时就带 `Connection: close` 结束，避免半截请求挂住线程。
+BODY_READ_TIMEOUT_S = 30.0
+
 
 #: JSON-RPC 错误码 → HTTP 状态（规范要求错误之外还要带对应 HTTP 码）
 ERROR_STATUS = {
@@ -128,6 +137,69 @@ def make_handler(config: Config):
 
         # ---------- 工具 ----------
 
+        def _read_body(self) -> tuple[bytes, str]:
+            """把请求体**先**读完，返回 `(内容, 问题码)`；问题码为空表示正常。
+
+            为什么必须先读再决定拒绝：提前拒绝（404 / 401 / 403）时如果把请求体留在接收缓冲里，
+            有两个后果——
+
+            1. 连接关闭时缓冲里还有未读数据，Windows 会发 **RST** 而不是 FIN，
+               客户端读响应时拿到 `ConnectionAbortedError`（实测单测偶发失败，客户端侧同样会偶发报错）。
+            2. HTTP/1.1 keep-alive 下，残留字节会被当成**下一个请求**的起始行，连接直接错位。
+
+            返回的问题码：`BAD_BODY`（长度非法 / 读超时 / 对端断开）、`TOO_LARGE`（超过上限）。
+            这两种情况都无法继续复用连接，调用方必须带 `Connection: close`。
+
+            超限时仍会把请求体读到硬上限 `DRAIN_HARD_CAP_BYTES` 再回 413：直接关连接的话，
+            客户端还在写、读不到 413 而会拿到 RST。超过硬上限就只有关连接（规范允许），
+            这种请求体下客户端可能读不到响应——所以硬上限取 2 倍，给「略超限」留足余量。
+            """
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return b"", "BAD_BODY"
+            if length < 0:
+                return b"", "BAD_BODY"
+            if length == 0:
+                return b"", ""
+
+            keep = length <= MAX_REQUEST_BYTES
+            limit = length if keep else min(length, DRAIN_HARD_CAP_BYTES)
+            previous = None
+            try:
+                previous = self.connection.gettimeout()
+                self.connection.settimeout(BODY_READ_TIMEOUT_S)
+                chunks = []
+                remaining = limit
+                while remaining > 0:
+                    # read1：有多少返回多少；read 会等凑满才返回，超时那刻已到手的字节会被吞掉
+                    chunk = self.rfile.read1(min(65536, remaining))
+                    if not chunk:
+                        return b"", "BAD_BODY"
+                    if keep:
+                        chunks.append(chunk)
+                    remaining -= len(chunk)
+                if not keep:
+                    return b"", "TOO_LARGE"
+                return b"".join(chunks), ""
+            except (OSError, ValueError):
+                return b"", "BAD_BODY"
+            finally:
+                if previous is not None:
+                    try:
+                        self.connection.settimeout(previous)
+                    except OSError:
+                        pass
+
+        def _body_problem(self, problem: str) -> None:
+            """请求体读不完：回错误并明确关连接（残留字节会让后续请求错位）。"""
+            self.close_connection = True
+            status = 413 if problem == "TOO_LARGE" else 400
+            self._json(status, {"ok": False, "error": problem,
+                                "hint": "请求体读不完或超过上限，连接已关闭",
+                                "maxRequestBytes": MAX_REQUEST_BYTES},
+                       extra_headers={"Connection": "close"})
+
         def _send(self, status: int, body: bytes, content_type: str,
                   extra_headers: dict | None = None) -> None:
             self.send_response(status)
@@ -139,9 +211,10 @@ def make_handler(config: Config):
             if body:
                 self.wfile.write(body)
 
-        def _json(self, status: int, payload: dict) -> None:
+        def _json(self, status: int, payload: dict,
+                  extra_headers: dict | None = None) -> None:
             self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
+                       "application/json; charset=utf-8", extra_headers)
 
         def _rpc_error(self, status: int, request_id, error: proto.RpcError) -> None:
             self._json(status, proto.error_response(request_id, error))
@@ -159,6 +232,11 @@ def make_handler(config: Config):
         # ---------- 路由 ----------
 
         def do_GET(self):
+            # GET/DELETE 不带请求体，但仍然要读掉——否则 keep-alive 下残留字节会被当成下一个请求
+            _, problem = self._read_body()
+            if problem:
+                self._body_problem(problem)
+                return
             # 规范已删除 GET 流端点；打到 MCP 端点上应回 405
             if urllib.parse.urlparse(self.path).path == config.path:
                 self._json(405, {"ok": False, "error": "METHOD_NOT_ALLOWED",
@@ -169,6 +247,13 @@ def make_handler(config: Config):
         do_DELETE = do_GET
 
         def do_POST(self):
+            # 先把请求体读完再决定是否拒绝：提前拒绝时残留的请求体会让 Windows 发 RST，
+            # 也会让 keep-alive 连接错位（见 _read_body 的说明）。
+            raw, problem = self._read_body()
+            if problem:
+                self._body_problem(problem)
+                return
+
             if urllib.parse.urlparse(self.path).path != config.path:
                 self._json(404, {"ok": False, "error": "NO_ROUTE"})
                 return
@@ -185,8 +270,6 @@ def make_handler(config: Config):
                 self._json(403, {"ok": False, "error": "ORIGIN_NOT_ALLOWED"})
                 return
 
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b""
             try:
                 body = json.loads(raw.decode("utf-8") or "{}")
             except (json.JSONDecodeError, UnicodeDecodeError):

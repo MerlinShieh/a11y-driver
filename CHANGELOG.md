@@ -71,11 +71,53 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **实时日志流 `GET /v1/logcat/stream`（SSE）与 CLI `logcat-stream`**（Python 侧，无需更新 APK）。
+  原 `/v1/logcat` 只能取一次快照；现在先补 `lines` 行历史（`backlog` 帧），再持续推送 `line` 帧，
+  设备安静时每 15 秒发一条 `: ping` 注释保活，结束必发 `end` 帧（`reason` = `duration` / `max_lines` / `eof` / `error` / `client_closed`）。
+  支持 `tag` / `level` / `filter` / `buffer` / `format` / `maxLines` / `durationMs`。
+  实现上**没有**长驻 `logcat` 进程——它被块缓冲卡住（约 4 KB 一块），单行新日志 20 秒都推不出来；
+  改为每 0.3 秒跑一次 `logcat -d -T 游标`，并用 `seen` 集合抵消 `-T` 边界不可靠造成的重复行。
+  带 `tag` / `filter` 时尾部取满再在 PC 侧截回 `lines`（`-t N` 是「先取最后 N 行、**再**过滤」，一起用几乎取不到东西）。
+  客户端断开时编排器会杀掉 adb 子进程，不会让设备空转。
+- **文件传输三端点与 CLI `push` / `pull` / `stat`**（Python 侧，无需更新 APK）。
+  `POST /v1/file/push`：请求体就是文件内容（不包 multipart），流式落本地临时文件后走 `adb push`（sync 协议，二进制安全），
+  单次上限 512 MB；支持 `offset` 续传（设备侧 `truncate -s <offset> && cat part >> 目标`）、`mode`、`verify=1`（设备侧 sha256 核对）。
+  `GET /v1/file/pull`：可按 `offset` / `length` 取片段，响应头带 `X-File-Size` / `X-File-Offset` / `X-File-Length`
+  （**只放数字**，路径不进头——可能含中文）。
+  `GET /v1/file/stat`：文件不存在返回 `exists:false` 而不是 404（查询语义就是「它在不在」），可选 `hash=1`。
+- 这四个命令走 **PC 侧编排器**（`A11Y_PC_URL`，默认 `http://127.0.0.1:7920`），依赖 adb；
+  编排器带 `--no-adb` 时回 `503 ADB_UNAVAILABLE` / `LOGCAT_UNAVAILABLE`。**手机端 APK 零改动。**
+- 文档：接口文档新增 §2.8 ~ §2.11；`openapi.yaml` 升 v1.1 并补 4 条路径；
+  新增 [`docs/踩坑记录-流式与文件传输.md`](docs/踩坑记录-流式与文件传输.md)（块缓冲、`-T` 边界、`-t` 语义、adb stdin 的 `0x1A` 截断、body 超时等 13 条）。
+
 ### 修复
+
+- **MCP HTTP 提前拒绝（401 / 403 / 404）前先把请求体读完**。此前拒绝时不读请求体，两个后果：
+  ① 连接关闭时接收缓冲里还留着数据，Windows 发 **RST** 而不是 FIN，客户端读响应时抛
+  `ConnectionAbortedError`（实测 `test_恶意origin返回403` 随机失败）；
+  ② HTTP/1.1 keep-alive 下残留字节被当成**下一个请求**的起始行，连接直接错位（实测第二个请求拿到 `414`）。
+  现在请求体在鉴权之前读完（上限 8 MB，超限读掉 2 倍上限后回 `413 TOO_LARGE`；读不完回 `400 BAD_BODY`，
+  两者都带 `Connection: close`）。已做变异验证：把「先读」去掉，5 条新测试中 2 条立刻失败。
+- **声明了 `Content-Length` 却只发一半的请求不再挂死工作线程**。此前一个 10 字节的短 body 就能让请求挂到客户端自己超时。
+  现在只在读写 body 的那一段临时给 socket 设 60 秒空闲超时，超时回 `408 BODY_TIMEOUT`（带 `expected` / `received`），
+  读完恢复原值——不能给 Handler 设统一 `timeout`，否则会把正常的 SSE 流掐掉。
+  读 body 改用 `read1`：普通 `read(n)` 会等凑满 n 字节才返回，超时那刻已到手的字节会被一起吞掉，导致 `received` 偏小。
 
 - **Python 客户端不再用写死的 15s 掐断长等待**。`client/engine_client.py` 是第六处自己算传输超时的地方：`wait_for(timeout=20)` 实测在 **15.1s** 抛出客户端 `TimeoutError`，而引擎还在等服务端——调用方看到的是失败，实际是客户端没耐心。现在带 `timeoutMs` 的请求统一按 `server/timeout_policy.py` 推算（实测同一调用 20.1s 才由引擎正常返回 `等待出现超时`）。无需更新 APK。
 - **CLI 的 `--timeout-ms` 现在真的生效**（Python 侧，无需更新 APK）。0.4.6 修 R7 时只让 `rest_call` 按 `timeoutMs` 推算超时，但 `a11y_cli.py` 的 `call` 子命令仍直连 `fetch()`，于是 `fetch` 的默认 60s 生效——实测 `--timeout-ms 70000` 在 60.6s 被自己掐断。改为统一走 `call_tool()` 后实测 70.5s。
 - 补四条守卫测试：任何调用方绕过 `call_tool` 直连 `fetch(tool.*)`、或客户端退回写死超时，都会变红（已用变异验证过——把代码改回去，测试确实失败）。
+
+### 测试
+
+- 新增 `tests/test_stream_file.py`（101 条）：SSE 帧格式与事件统计（`end.lines` 只数 `line` 帧、`end.backlog` 只数 `backlog` 帧）、
+  参数校验（非法 `level` / `format` / `buffer` 回 400 而不是静默按默认值跑）、续传与片段、下载短读判失败、
+  `stat` 的 `exists:false` 语义、body 短读 `400 SHORT_BODY`、body 卡住 `408 BODY_TIMEOUT`、含 `;` 的路径不被当成命令执行。
+  全量 376 条通过；模拟器上端到端复测 1 MiB 上传/核对/回读/续传/片段全部一致。
+- `tests/test_mcp_http.py` 新增 `EarlyRejectBodyTest`（5 条）：大请求体被 403 / 401 / 404 拒绝仍能读到响应、
+  keep-alive 连接不被残留请求体带偏、超限请求体回 `413` 且带 `Connection: close`。
+  已做变异验证：把「先读请求体」去掉，5 条中 2 条立刻失败（一条 `ConnectionAbortedError`、一条拿到 `414`）。
 
 ### 决策
 

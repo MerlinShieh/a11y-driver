@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import sys
@@ -198,6 +199,93 @@ class TransportTest(ServerCase):
         data_lines = [line for line in payload.decode().splitlines()
                       if line.startswith("data: ")]
         self.assertEqual(1, len(data_lines))
+
+
+class EarlyRejectBodyTest(ServerCase):
+    """提前拒绝（404/401/403）之前必须先把请求体读完。
+
+    不读就回应有两个后果：连接关闭时接收缓冲里还有数据 → Windows 发 RST，
+    客户端读响应时抛 `ConnectionAbortedError`（实测偶发，`test_恶意origin返回403` 曾经随机失败）；
+    HTTP/1.1 keep-alive 下残留字节会被当成下一个请求的起始行 → 连接错位。
+    """
+
+    #: 足够大、能把「服务端已经回应而客户端还在写」的时序压出来的请求体
+    PADDING = 512 * 1024
+
+    def _padded(self):
+        body = list_body()
+        body["params"]["padding"] = "x" * self.PADDING
+        return body
+
+    def test_大请求体被origin拒绝也要能读到403(self):
+        status, payload, _ = self.post(self._padded(),
+                                       {"Origin": "https://evil.example.com"},
+                                       expect_status=403)
+        self.assertEqual("ORIGIN_NOT_ALLOWED", json.loads(payload)["error"])
+
+    def test_大请求体缺令牌也要能读到401(self):
+        data = json.dumps(self._padded()).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=data,
+                                     method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            self.fail("应当返回 401")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(401, exc.code)
+            exc.read()
+
+    def test_大请求体打错路径也要能读到404(self):
+        data = json.dumps(self._padded()).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/other", data=data,
+                                     method="POST")
+        try:
+            urllib.request.urlopen(req, timeout=10)
+            self.fail("应当返回 404")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(404, exc.code)
+            exc.read()
+
+    def test_keepalive连接不会被残留请求体带偏(self):
+        """同一条连接上先发一个会被 401 的带体请求，再发正常请求——必须仍然拿到 200。"""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        try:
+            junk = b"x" * (64 * 1024)
+            conn.request("POST", "/mcp", body=junk, headers={
+                "Content-Length": str(len(junk)),
+                "MCP-Protocol-Version": proto.MODERN,
+            })
+            first = conn.getresponse()
+            self.assertEqual(401, first.status)
+            first.read()
+
+            data = json.dumps(list_body()).encode()
+            conn.request("POST", "/mcp", body=data, headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {self.config_token}",
+                "MCP-Protocol-Version": proto.MODERN,
+                "Mcp-Method": "tools/list",
+                "Content-Length": str(len(data)),
+            })
+            second = conn.getresponse()
+            self.assertEqual(200, second.status)
+            self.assertTrue(json.loads(second.read())["result"]["tools"])
+        finally:
+            conn.close()
+
+    def test_超过上限的请求体回413并关连接(self):
+        body = list_body()
+        body["params"]["padding"] = "x" * (mcp_http.MAX_REQUEST_BYTES + 1024)
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}/mcp", data=data,
+                                     method="POST")
+        req.add_header("Authorization", f"Bearer {self.config_token}")
+        try:
+            urllib.request.urlopen(req, timeout=30)
+            self.fail("应当返回 413")
+        except urllib.error.HTTPError as exc:
+            self.assertEqual(413, exc.code)
+            self.assertEqual("close", exc.headers.get("Connection", "").lower())
+            self.assertEqual("TOO_LARGE", json.loads(exc.read())["error"])
 
 
 class OriginHelperTest(unittest.TestCase):

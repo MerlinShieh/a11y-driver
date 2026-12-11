@@ -170,6 +170,16 @@ python server/a11y_cli.py call android_device --json
 | `HTTP_502` / `HTTP_503` | hub 或引擎侧网关错误，看 `structuredContent.message` |
 | `ENGINE_UNREACHABLE` | 只有**连接层**失败（拒绝连接 / DNS / 超时）才出现 |
 
+传输层的两个状态码（不是工具错误，客户端自己就能看到）：
+
+| 状态码 | `error` | 含义 |
+|---|---|---|
+| `413` | `TOO_LARGE` | 请求体超过 8 MB；响应带 `Connection: close` |
+| `400` | `BAD_BODY` | 请求体读不完（长度非法 / 30 秒读超时 / 对端断开）；响应带 `Connection: close` |
+
+服务端会**先把请求体读完再决定是否拒绝**（401 / 403 / 404），所以被拒绝的请求也能安全读到响应，
+keep-alive 连接不会因为残留请求体而错位。
+
 ---
 
 ## 7. 截图怎么回
@@ -191,3 +201,8 @@ python server/a11y_cli.py call android_device --json
 
 CLI 的 `list` 与 MCP 的 `tools/list` 输出同一批工具、同一份顺序，这一点由
 `tests/test_tools.py` 与 `tests/test_mcp.py` 各自钉住。
+
+> **实时日志流与文件传输只有 CLI / REST，没有 MCP 工具。** `logcat-stream`、`push`、`pull`、`stat`
+> 走 PC 侧编排器（依赖 adb），其中日志流是 SSE 长连接、文件是二进制 body——都不适合塞进 MCP 的
+> `tools/call`（一次请求一次 JSON 响应）。需要时用 CLI 或直接打 `http://127.0.0.1:7920/v1/...`，
+> 见 [使用-CLI](./使用-CLI.md) 与 [接口文档](./接口文档.md) §2.8 ~ §2.11。
