@@ -70,10 +70,13 @@ class ShellRouteWiringTest(unittest.TestCase):
 
     def test_shell_route_uses_trim(self):
         self.assertIn("trim_output(out, limit)", self.src)
-        self.assertIn("clamp_output_limit(payload.get(\"maxBytes\"))", self.src)
+        # R17：工具层只发 maxChars，ADB 通道按字节截——两个上限都要认，否则 maxChars 被静默丢掉
+        self.assertIn('clamp_output_limit(payload.get("maxBytes", payload.get("maxChars")))',
+                      self.src)
 
     def test_shell_route_reports_sizes(self):
-        for field in ("truncated", "stdoutBytes", "stderrBytes", "maxBytes"):
+        for field in ("truncated", "stdoutBytes", "stderrBytes", "maxBytes",
+                      "cancelled", "droppedChars"):
             self.assertIn(f'"{field}"', self.src, f"缺少 {field} 会让调用方分不清是否被截断")
 
 

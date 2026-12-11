@@ -25,6 +25,7 @@ r"""a11y_cli：把工具注册表变成命令行（REQ-024）。
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -472,6 +473,18 @@ def cmd_push(local: str, remote: str, offset: int, mode: str, verify: bool,
     query = {"path": remote}
     if offset:
         query["offset"] = str(offset)
+        # 续传时把本地前 offset 字节的摘要一起发过去：只有两边前缀一致，
+        # 拼接出来的文件才是对的（服务端会拿设备上的 `head -c offset | sha256sum` 比对）
+        digest = hashlib.sha256()
+        with open(local, "rb") as head:
+            remaining = offset
+            while remaining > 0:
+                block = head.read(min(256 * 1024, remaining))
+                if not block:
+                    break
+                digest.update(block)
+                remaining -= len(block)
+        query["prefixSha256"] = digest.hexdigest()
     if mode:
         query["mode"] = mode
     if verify:

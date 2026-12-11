@@ -46,7 +46,7 @@ ENGINE_FIELDS = {
     "android_global_action": {"action"},
     "android_app_start": {"package"},
     "android_cancel": {"all", "opId"},
-    "android_shell": {"cmd", "timeoutMs", "maxChars"},
+    "android_shell": {"cmd", "timeoutMs", "maxChars", "maxBytes"},
     # 只读端点里 app/current 不需要参数
     "android_app_current": set(),
 }
@@ -153,6 +153,17 @@ class LegacyShapeTest(unittest.TestCase):
             {"command": "id", "maxChars": 131072})
         self.assertEqual(131072, payload["maxChars"])
 
+    def test_shell传了maxBytes也透传(self):
+        # R17：走 ADB 时编排器按字节截，只发 maxChars 会被静默丢掉
+        payload = tools.get("android_shell").payload_for(
+            {"command": "id", "maxBytes": 4096})
+        self.assertEqual(4096, payload["maxBytes"])
+        self.assertNotIn("maxChars", payload)
+        both = tools.get("android_shell").payload_for(
+            {"command": "id", "maxChars": 2048, "maxBytes": 4096})
+        self.assertEqual(2048, both["maxChars"])
+        self.assertEqual(4096, both["maxBytes"])
+
     def test_MCP专用字段不透传(self):
         payload = tools.get("android_screenshot").payload_for(
             {"selector": {"text": "x"}, "inline": True})
@@ -256,6 +267,20 @@ class OpenApiTest(unittest.TestCase):
         block = self._block("/v1/hierarchy")
         for field in ("maxDepth", "maxNodes"):
             self.assertIn(field, block, f"openapi 缺 {field}")
+
+    def test_shell契约写了两个上限与截断字段(self):
+        # R18：字段只在实现里加、文档不登记，调用方就无从知道它们存在
+        block = self._block("/v1/shell")
+        for field in ("maxChars", "maxBytes"):
+            self.assertIn(field, block, f"openapi 缺请求参数 {field}")
+        for field in ("truncated", "stdoutBytes", "stderrBytes", "maxBytes",
+                      "cancelled", "droppedChars"):
+            self.assertIn(field, block, f"openapi 缺响应字段 {field}")
+
+    def test_shell契约说明了两种通道的限流口径(self):
+        block = self._block("/v1/shell")
+        self.assertIn("字符", block)
+        self.assertIn("字节", block)
 
 
 if __name__ == "__main__":

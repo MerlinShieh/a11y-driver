@@ -153,8 +153,12 @@ def _shell_body(args: dict) -> dict:
     body = {"cmd": args["command"], "timeoutMs": args.get("timeoutMs", 30000)}
     # 不传就不写：让服务端用自己的默认值，
     # 避免客户端与服务端各写一份默认上限又漂移
+    # R17：两个上限都要转发——引擎按 maxChars 截、走 ADB 时编排器按 maxBytes 截，
+    # 只发 maxChars 的话经编排器转发会被静默丢掉。
     if args.get("maxChars") is not None:
         body["maxChars"] = args["maxChars"]
+    if args.get("maxBytes") is not None:
+        body["maxBytes"] = args["maxBytes"]
     body.update(_carry(args))
     return body
 
@@ -238,7 +242,8 @@ TOOLS: list[Tool] = [
     Tool("android_shell", "设备侧 shell（需 Shizuku 或 root）", "POST", "/v1/shell",
          _with_common({"command": strp("要执行的命令"),
                        "timeoutMs": intp("超时", 30000),
-                       "maxChars": intp("最多保留多少字符（默认 65536，上限 4194304）")},
+                       "maxChars": intp("最多保留多少字符（默认 65536，上限 4194304）"),
+                       "maxBytes": intp("最多保留多少字节（走 ADB 时生效；默认 65536，上限 4194304）")},
                       ["command"]),
          {"destructiveHint": True, "openWorldHint": True}, no_a11y=True,
          build=_shell_body),

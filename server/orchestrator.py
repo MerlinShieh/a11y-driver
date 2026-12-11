@@ -33,6 +33,7 @@ import shlex
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -123,6 +124,14 @@ def adb(*args: str, timeout: float = 30.0) -> tuple[int, str, str]:
         return -1, "", f"adb 超时（{timeout}s）"
     except FileNotFoundError:
         return -1, "", f"找不到 adb: {ADB}"
+
+
+#: 同时在跑的日志流上限。每条流占一个工作线程并持续拉起 `adb logcat` 子进程；
+#: 不限的话「多开几个终端看日志」就能把 PC 侧打满。
+MAX_LOG_STREAMS = 4
+
+#: 日志流的并发名额（拒绝时不排队：新请求直接 503，而不是让调用方干等）
+_stream_slots = threading.BoundedSemaphore(MAX_LOG_STREAMS)
 
 
 def detect_device() -> str:
@@ -232,8 +241,10 @@ def parse_stream_params(query: str) -> dict:
     for name in out["buffer"].split(","):
         if name and name not in LOGCAT_BUFFERS:
             raise ValueError(f"buffer 不支持：{name}（可用：{sorted(LOGCAT_BUFFERS)}）")
-    if out["level"] and out["level"] not in LOGCAT_LEVELS:
-        raise ValueError(f"level 只能是 {LOGCAT_LEVELS} 之一，收到 {out['level']!r}")
+    # R16：`LOGCAT_LEVELS` 是字符串，原来的 `in` 是子串判断，`"VDIWEF"` 这种乱写
+    # 也能通过，然后被拼进 `tag:level` 交给 logcat。只认单个字母。
+    if out["level"] and (len(out["level"]) != 1 or out["level"] not in LOGCAT_LEVELS):
+        raise ValueError(f"level 只能是 {LOGCAT_LEVELS} 中的单个字母，收到 {out['level']!r}")
     if out["tag"] and not _TAG_RE.match(out["tag"]):
         raise ValueError(f"tag 含非法字符：{out['tag']!r}")
     if out["filter"].startswith("-"):
@@ -409,6 +420,10 @@ IO_CHUNK = 64 * 1024
 #: 日志流掐掉，所以只在读写 body 的那一段临时设、读完恢复原值。
 SOCKET_IDLE_TIMEOUT_S = 60.0
 
+#: 拒绝请求时最多陪对端读多少请求体（五次复核 R14）。超过就不再读、直接关连接：
+#: 关连接是规范允许的，而无上限的排空会让一个错误的大上传把工作线程占满。
+MAX_DRAIN_BYTES = 16 * 1024 * 1024
+
 #: 路径长度上限（Linux PATH_MAX 是 4096）。
 MAX_PATH_LEN = 4096
 
@@ -443,6 +458,8 @@ def parse_file_params(query: str) -> dict:
         "mode": mode,
         "verify": one("verify").lower() in ("1", "true", "yes", "on"),
         "hash": one("hash").lower() in ("1", "true", "yes", "on"),
+        #: 续传时远端前 `offset` 字节的期望摘要（R18 小项）；空串表示不校验
+        "prefix": one("prefixSha256").strip().lower(),
     }
 
 
@@ -479,6 +496,22 @@ def stat_remote(path: str) -> dict:
 def remote_sha256(path: str) -> str:
     """设备侧算 sha256（本地读一遍，不走网络传输）。失败返回空串。"""
     code, out, _ = adb("shell", f"sha256sum {quote_remote(path)}", timeout=300.0)
+    if code != 0:
+        return ""
+    parts = out.strip().split()
+    return parts[0] if parts else ""
+
+
+def remote_prefix_sha256(path: str, length: int) -> str:
+    """设备侧只算前 `length` 字节的摘要（续传前校验远端已有前缀，R18 小项）。
+
+    只读前缀、不把整段拉回 PC：`head -c` 在设备上截断，管道进 `sha256sum`。
+    失败返回空串——调用方按「校验不了」处理，不该静默当成匹配。
+    """
+    if length <= 0:
+        return ""
+    command = f"head -c {length} {quote_remote(path)} | sha256sum"
+    code, out, _ = adb("shell", command, timeout=300.0)
     if code != 0:
         return ""
     parts = out.strip().split()
@@ -656,8 +689,30 @@ def make_handler():
             except json.JSONDecodeError:
                 return {}
 
+        def _drain_body(self) -> bool:
+            """把对端声明的请求体读完并丢掉（不缓存），用于"还没读 body 就要拒绝"的分支。
+
+            五次复核 R14：401/404/405 原来都是「不读请求体直接回响应」。对端如果带了大
+            body（把文件传到了错误的端点、或用错令牌重试），我们先关连接，内核会把还在
+            路上的响应变成 RST——调用方看到的是难懂的「连接被重置」而不是 401。
+            """
+            if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+                # chunked 没有声明长度，不知道读到哪才算完；宁可关连接
+                self.close_connection = True
+                return False
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                self.close_connection = True
+                return False
+            if length <= 0:
+                return True
+            return self._drain(length)
+
         def _handle(self, method: str) -> None:
             if self.headers.get("X-Auth-Token") != Config.token:
+                # R14：先排空请求体再回 401，否则带大 body 的调用方只会收到 RST
+                self._drain_body()
                 self._json(401, {"ok": False, "error": "UNAUTHORIZED"})
                 return
 
@@ -680,6 +735,7 @@ def make_handler():
             # 流式与文件传输只走 ADB：没有 adb 时它们没有等价物，直接 503
             if path == "/v1/logcat/stream":
                 if method != "GET":
+                    self._drain_body()
                     self._json(405, {"ok": False, "error": "METHOD_NOT_ALLOWED",
                                      "allow": "GET"})
                     return
@@ -689,6 +745,7 @@ def make_handler():
             if path == "/v1/file/push":
                 # 请求体就是文件内容，用 GET 发会把 body 丢掉
                 if method != "POST":
+                    self._drain_body()
                     self._json(405, {"ok": False, "error": "METHOD_NOT_ALLOWED",
                                      "allow": "POST"})
                     return
@@ -697,6 +754,7 @@ def make_handler():
 
             if path == "/v1/file/pull":
                 if method != "GET":
+                    self._drain_body()
                     self._json(405, {"ok": False, "error": "METHOD_NOT_ALLOWED",
                                      "allow": "GET"})
                     return
@@ -713,6 +771,7 @@ def make_handler():
                 self._send(code, data, ctype)
                 return
 
+            self._drain_body()
             self._json(404, {"ok": False, "error": "NO_ROUTE", "uri": path})
 
         def _shell(self, method: str) -> None:
@@ -734,14 +793,16 @@ def make_handler():
             if not cmd:
                 self._json(400, {"ok": False, "error": "EMPTY_CMD"})
                 return
-            timeout = float(payload.get("timeoutMs", 30000)) / 1000.0
+            timeout = timeout_for("shell", payload)
             started = time.time()
             code, out, err = adb("shell", cmd, timeout=timeout)
             # ADB 通道把设备输出整段回传，同样要限流：外部命令一条 `cat` 就能
             # 吐上百 MB，调用侧 json.loads 会直接吃掉几百 MB 内存。
-            limit = clamp_output_limit(payload.get("maxBytes"))
-            out, truncated, total = trim_output(out, limit)
-            err, err_truncated, err_total = trim_output(err, limit)
+            # R17：工具层只发 maxChars（引擎按字符截），ADB 通道按字节截，两个都要认。
+            limit = clamp_output_limit(payload.get("maxBytes", payload.get("maxChars")))
+            raw_out, raw_err = out, err
+            out, truncated, total = trim_output(raw_out, limit)
+            err, err_truncated, err_total = trim_output(raw_err, limit)
             self._json(200, {
                 "ok": code == 0,
                 "exitCode": code,
@@ -754,22 +815,39 @@ def make_handler():
                 "stdoutBytes": total,
                 "stderrBytes": err_total,
                 "maxBytes": limit,
+                # 与引擎侧 ShellResult 的字段对齐（R18）：ADB 通道没法走 OpRegistry 取消，
+                # 但调用方按同一份 schema 解析时不该缺字段。
+                "cancelled": False,
+                "droppedChars": max(0, len(raw_out) - len(out)) + max(0, len(raw_err) - len(err)),
             })
 
         def _logcat(self, query: dict) -> None:
             if not Config.adb_enabled:
                 self._json(503, {"ok": False, "error": "LOGCAT_UNAVAILABLE"})
                 return
-            lines = int((query.get("lines") or ["200"])[0])
+            # R15：`int(...)` 遇到 `?lines=abc` 会直接抛 ValueError，连接被掐断、
+            # 调用方拿不到任何 JSON；超大 `lines` 也没上限，能把内存打满。
+            try:
+                want = _int_param((query.get("lines") or ["200"])[0], "lines", 0,
+                                  MAX_BACKLOG_LINES)
+            except ValueError as exc:
+                self._json(400, {"ok": False, "error": "BAD_ARGS", "message": str(exc)})
+                return
+            lines = want or 200
             filt = (query.get("filter") or [""])[0]
             args = ["logcat", "-d", "-t", str(lines)]
             if filt:
                 args += ["-e", filt]
             code, out, err = adb(*args)
+            limit = clamp_output_limit((query.get("maxBytes") or [None])[0])
+            text, truncated, total = trim_output(out, limit)
             self._json(200, {
                 "ok": code == 0,
-                "lines": out.splitlines(),
+                "lines": text.splitlines(),
                 "stderr": err,
+                "truncated": truncated,
+                "stdoutBytes": total,
+                "maxBytes": limit,
             })
 
         # ---------------------------------------------- 流式：logcat（SSE）
@@ -830,7 +908,17 @@ def make_handler():
             except ValueError as exc:
                 self._json(400, {"ok": False, "error": "BAD_ARGS", "message": str(exc)})
                 return
+            if not _stream_slots.acquire(blocking=False):
+                self._json(503, {"ok": False, "error": "LOGCAT_BUSY",
+                                 "message": f"同时最多 {MAX_LOG_STREAMS} 条日志流，请稍后再试"})
+                return
+            try:
+                self._logcat_stream_body(params)
+            finally:
+                _stream_slots.release()
 
+        def _logcat_stream_body(self, params: dict) -> None:
+            """真正发流的部分（并发名额已在 `_logcat_stream` 里拿到）。"""
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -985,6 +1073,24 @@ def make_handler():
                                      "hint": "offset 比设备上的文件还大",
                                      "offset": offset, "size": info["size"]})
                     return
+                # 续传要确认远端前缀确实是本文件的头部（R18 小项）：只比大小的话，
+                # 设备上躺着一个「同样大小但内容不同」的文件就会拼出损坏文件。
+                if params["prefix"]:
+                    remote_prefix = remote_prefix_sha256(path, offset)
+                    if not remote_prefix:
+                        self._drain(length)
+                        self._json(409, {"ok": False, "error": "PREFIX_UNVERIFIABLE",
+                                         "hint": "设备上算不出远端前缀摘要，无法确认续传起点",
+                                         "offset": offset})
+                        return
+                    if remote_prefix != params["prefix"]:
+                        self._drain(length)
+                        self._json(409, {"ok": False, "error": "PREFIX_MISMATCH",
+                                         "hint": "远端前缀与本地文件不一致，请删掉设备侧文件后重传",
+                                         "offset": offset,
+                                         "expected": params["prefix"],
+                                         "remotePrefix": remote_prefix})
+                        return
 
             handle = tempfile.NamedTemporaryFile(delete=False, suffix=".a11y-push")
             tmp = handle.name

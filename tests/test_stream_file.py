@@ -318,6 +318,12 @@ class FileParamsTest(unittest.TestCase):
             orchestrator.parse_file_params(
                 f"path=/x&offset={orchestrator.MAX_FILE_OFFSET + 1}")
 
+    def test_续传前缀摘要可选且归一化为小写(self):
+        self.assertEqual("", orchestrator.parse_file_params("path=/x")["prefix"])
+        params = orchestrator.parse_file_params(
+            "path=/x&offset=5&prefixSha256=" + "A" * 64)
+        self.assertEqual("a" * 64, params["prefix"])
+
 
 class QuoteRemoteTest(unittest.TestCase):
     def test_普通路径不变(self):
@@ -831,6 +837,55 @@ class FilePushTest(_ServerCase):
             "POST", "/v1/file/push?path=/x&offset=5", body=b"abc")
         self.assertEqual(409, status)
         self.assertIn("offset 必须从 0 开始", payload["hint"])
+
+    def test_续传前缀一致时正常拼接(self):
+        # R18 小项：远端前缀摘要与本地一致，才允许 append
+        head, body = b"HELLO", b"WORLD"
+        seen = {"shell": []}
+
+        def fake_adb(*args, **kwargs):
+            seen["shell"].append(args[-1] if args else "")
+            return 0, hashlib.sha256(head).hexdigest() + "  /sdcard/a.bin\n", ""
+
+        sizes = [len(head), len(head) + len(body)]
+        orchestrator.adb = fake_adb
+        orchestrator.adb_push = lambda local, remote: (0, "", "")
+        orchestrator.stat_remote = lambda p: self._stat(p, sizes.pop(0) if sizes else 8)
+
+        status, payload = self.json_request(
+            "POST",
+            f"/v1/file/push?path=/sdcard/a.bin&offset=5&prefixSha256="
+            f"{hashlib.sha256(head).hexdigest()}",
+            body=body)
+        self.assertEqual(200, status)
+        self.assertEqual("append", payload["kind"])
+        self.assertTrue(any("head -c 5" in c and "sha256sum" in c for c in seen["shell"]),
+                        "必须先算远端前缀摘要再拼接")
+
+    def test_续传前缀不一致回PREFIX_MISMATCH(self):
+        orchestrator.adb = lambda *a, **k: (0, "0" * 64 + "  /sdcard/a.bin\n", "")
+        orchestrator.adb_push = lambda local, remote: (0, "", "")
+        orchestrator.stat_remote = lambda p: self._stat(p, 5)
+        status, payload = self.json_request(
+            "POST",
+            f"/v1/file/push?path=/sdcard/a.bin&offset=5&prefixSha256={'1' * 64}",
+            body=b"XYZ")
+        self.assertEqual(409, status)
+        self.assertEqual("PREFIX_MISMATCH", payload["error"])
+        self.assertEqual("1" * 64, payload["expected"])
+        self.assertEqual("0" * 64, payload["remotePrefix"])
+
+    def test_续传前缀算不出来回PREFIX_UNVERIFIABLE(self):
+        # 设备上算不出摘要就不能当作匹配放过——否则等于没校验
+        orchestrator.adb = lambda *a, **k: (1, "", "sh: sha256sum: not found")
+        orchestrator.adb_push = lambda local, remote: (0, "", "")
+        orchestrator.stat_remote = lambda p: self._stat(p, 5)
+        status, payload = self.json_request(
+            "POST",
+            f"/v1/file/push?path=/sdcard/a.bin&offset=5&prefixSha256={'1' * 64}",
+            body=b"XYZ")
+        self.assertEqual(409, status)
+        self.assertEqual("PREFIX_UNVERIFIABLE", payload["error"])
 
     def test_verify只支持整文件(self):
         status, payload = self.json_request(
