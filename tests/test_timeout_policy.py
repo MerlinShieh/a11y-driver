@@ -47,6 +47,21 @@ class PolicyTest(unittest.TestCase):
         self.assertGreaterEqual(timeout_policy.timeout_for("ping", {"timeoutMs": 100}),
                                 timeout_policy.FAST_TIMEOUT_S)
 
+    def test_五种标识符写法归一化到同一档(self):
+        # R12：编排器传 `/v1/shell`、CLI/MCP 传 `android_shell`，此前都匹配不上慢命令
+        for name in ("shell", "/v1/shell", "/v1/shell?timeoutMs=1000", "android_shell"):
+            with self.subTest(name=name):
+                self.assertEqual("shell", timeout_policy.normalize_command(name))
+                self.assertEqual(timeout_policy.SLOW_TIMEOUT_S, timeout_policy.timeout_for(name))
+        for name in ("wait", "/v1/wait", "android_wait_for", "wait_for"):
+            with self.subTest(name=name):
+                self.assertEqual(timeout_policy.SLOW_TIMEOUT_S, timeout_policy.timeout_for(name))
+
+    def test_归一化不误伤快命令(self):
+        for name in ("ping", "/v1/ping", "android_ping"):
+            with self.subTest(name=name):
+                self.assertEqual(timeout_policy.FAST_TIMEOUT_S, timeout_policy.timeout_for(name))
+
 
 class SingleSourceTest(unittest.TestCase):
     """四个入口必须共用同一份规则，不允许再出现写死的超时数字。"""
