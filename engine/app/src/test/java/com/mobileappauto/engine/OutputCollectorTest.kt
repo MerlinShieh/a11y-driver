@@ -133,4 +133,21 @@ class AnsiFilterTest {
         assertEquals("tail", f.feed("tail${esc}"))
         assertEquals("next", f.feed("next"))
     }
+
+    @Test
+    fun `流结束时未闭合的 OSC 不会当成正文吐出来`() {
+        val f = AnsiFilter()
+        // OSC 是元数据（窗口标题/超链接），不是可见文本；断在中间时丢弃，不能显示成 "0;标题"
+        assertEquals("", f.feed("${esc}]0;标题"))
+        assertEquals("", f.flush())
+        assertEquals("收尾后再调用不应重复吐内容", "", f.flush())
+        assertEquals("收尾后状态已复位，后续文本照常输出", "next", f.feed("next"))
+    }
+
+    @Test
+    fun `流结束时已闭合的序列不会重复输出`() {
+        val f = AnsiFilter()
+        assertEquals("正文", f.feed("${esc}]0;标题\u0007正文"))
+        assertEquals("", f.flush())
+    }
 }

@@ -74,4 +74,17 @@ class AnsiFilter {
         if (state == State.NORMAL) pending.setLength(0)
         return sb.toString()
     }
+
+    /**
+     * 流结束时收尾：丢弃未闭合的 OSC 内容并复位状态。
+     *
+     * 为什么是丢弃而不是吐出来：OSC（`ESC ]`）承载的是窗口标题、超链接这类**元数据**，
+     * 不是可见文本；输出恰好断在 `\e]0;标题` 中间时，把 `0;标题` 当正文显示反而是脏数据。
+     * 这里显式收尾是为了让「一股流结束后复用同一个过滤器」也不会把上一条流的状态带过去。
+     */
+    fun flush(): String {
+        pending.setLength(0)
+        state = State.NORMAL
+        return ""
+    }
 }

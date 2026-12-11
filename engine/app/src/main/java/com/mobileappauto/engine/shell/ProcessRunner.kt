@@ -205,6 +205,8 @@ object ProcessRunner {
                     collector.append(filter.feed(String(buf, 0, n)))
                 }
             }
+            // 收尾：输出可能停在一个 OSC 序列中间，暂存区里的字符也是可见文本（R18 小项）
+            collector.append(filter.flush())
         } catch (t: Throwable) {
             // destroy() 关流属正常收尾，不往 stderr 塞噪音
         }

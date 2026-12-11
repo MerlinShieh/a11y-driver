@@ -65,6 +65,28 @@ class OpControlTest {
         assertTrue("重复 begin 必须保留取消位", OpRegistry.isCancelled("dup"))
     }
 
+    @Test
+    fun `内层先结束不会删掉外层还在用的取消位`() {
+        // 同一个 opId：外层 withOp 注册，内层 ProcessRunner 也注册；内层跑完先 end。
+        // 若 end 直接删，外层后面那段就再也取消不了（R18 小项）
+        OpRegistry.begin("nest")
+        OpRegistry.begin("nest")
+        OpRegistry.end("nest")
+        assertEquals(listOf("nest"), OpRegistry.running())
+        assertTrue("外层还在跑，取消必须仍然命中", OpRegistry.cancel("nest"))
+        assertTrue(OpRegistry.isCancelled("nest"))
+    }
+
+    @Test
+    fun `最后一层结束才清理取消位`() {
+        OpRegistry.begin("nest2")
+        OpRegistry.begin("nest2")
+        OpRegistry.end("nest2")
+        OpRegistry.end("nest2")
+        assertTrue("两层都结束就该清理", OpRegistry.running().isEmpty())
+        assertFalse(OpRegistry.cancel("nest2"))
+    }
+
     // ---------- 重试策略 ----------
 
     @Test
